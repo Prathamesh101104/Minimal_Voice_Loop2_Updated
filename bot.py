@@ -460,16 +460,16 @@ class SemanticRAGProcessor(FrameProcessor):
                         flags=re.IGNORECASE,
                     )
 
-                # Dynamic mid-call language switching
+                # Dynamic mid-call language switching (Devanagari + Romanized markers)
                 is_mr = bool(
                     re.search(
-                        r"\b(आहे|आहेत|नाही|नाहीत|काय|कसे|कसं|कशी|सांगा|सांगू|सांग|शकता|शकतो|शकते|शख्सा|बद्दल|बदल|किंवा|आम्ही|आमच्या|मला|तुम्ही|तुम्हाला|आपण|पाहिजे|माहिती|द्या|करा|कराल|होईल|मिळेल|का)\b|का\?|ळ",
+                        r"\b(आहे|आहेत|नाही|नाहीत|काय|कसे|कसं|कशी|सांगा|सांगू|सांग|शकता|शकतो|शकते|शख्सा|बद्दल|बदल|किंवा|आम्ही|आमच्या|मला|तुम्ही|तुम्हाला|आपण|पाहिजे|माहिती|द्या|करा|कराल|होईल|मिळेल|का|aahe|ahe|ahet|nahi|nahit|kay|kase|kasa|kashi|sanga|sangu|tumchi|tumche|tumcha|aamchi|aamche|mala|tumhala|pahije|mahiti)\b|का\?|ळ",
                         clean_query.lower(),
                     )
                 )
                 is_hi = bool(
                     re.search(
-                        r"\b(है|हैं|नहीं|क्या|कैसे|कैसा|कैसी|बताएं|बताओ|बताइए|बोलिए|सकते|सकता|सकती|बारे|या|हम|हमें|मुझे|आप|आपको|चाहिए|होगा|जानकारी)\b",
+                        r"\b(है|हैं|नहीं|क्या|कैसे|कैसा|कैसी|बताएं|बताओ|बताइए|बोलिए|सकते|सकता|सकती|बारे|या|हम|हमें|मुझे|आप|आपको|चाहिए|होगा|जानकारी|hai|hain|kya|kaise|kaisa|kaisi|batao|bataiye|bataen|aapki|aapka|aapke|hamara|hamari|mujhe|chahiye|jankari)\b",
                         clean_query.lower(),
                     )
                 )
@@ -1939,8 +1939,14 @@ async def run_bot(
 
     async def play_greeting():
         if initial_lang:
-            logger.info(f"🌐 [IVR] Starting immediately with selected language: '{initial_lang}'")
+            logger.info(f"🌐 [Greeting] Starting immediately with selected language: '{initial_lang}'")
             await lang_selector.select_language(initial_lang, play_welcome=True)
+            return
+
+        if os.getenv("ENABLE_IVR_LANG_PROMPT", "false").lower() != "true":
+            default_lang = os.getenv("DEFAULT_CALL_LANGUAGE", "en")
+            logger.info(f"📞 [Greeting] Skipping IVR keypad menu; starting with natural '{default_lang}' greeting (dynamic EN/HI/MR switching active).")
+            await lang_selector.select_language(default_lang, play_welcome=True)
             return
 
         global _IVR_SELECT_LANG_RAW_AUDIO
