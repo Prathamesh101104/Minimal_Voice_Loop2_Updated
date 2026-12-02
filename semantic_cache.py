@@ -7,6 +7,7 @@ cosine similarity, skipping database (RAG) lookups and LLM generation entirely.
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import math
@@ -83,12 +84,123 @@ STOP_WORDS: Set[str] = {
     "but", "by", "can", "could", "did", "do", "does", "doing", "done", "for", "from",
     "get", "got", "had", "has", "have", "he", "hello", "help", "her", "here", "hers", "hey",
     "hi", "him", "his", "how", "i", "if", "in", "into", "is", "it", "its", "just", "like",
+    "basically", "actually", "literally", "anyway", "anyways", "maybe", "right", "yeah", "yep",
+    "um", "uh", "hmm", "hm", "ah", "er", "erm", "oh", "sir", "madam", "please",
     "me", "my", "no", "not", "now", "of", "off", "ok", "okay", "on", "once", "one", "only",
     "or", "other", "our", "ours", "out", "over", "please", "shall", "she", "should", "so",
     "some", "such", "sure", "tell", "than", "thank", "thanks", "that", "the", "their",
     "theirs", "them", "then", "there", "these", "they", "this", "those", "through", "to",
     "too", "us", "very", "was", "we", "well", "were", "what", "when", "where", "which",
     "while", "who", "whom", "why", "will", "with", "would", "yes", "you", "your", "yours",
+    # Hindi particles & fillers
+    "अच्छा", "बताएं", "बताइए", "बताओ", "बोलिए", "दीजिए", "दीजिये", "है", "हैं", "था", "थी",
+    "होगा", "होगी", "सकते", "सकता", "सकती", "आपका", "आपकी", "आपके", "हमारा", "हमारी", "हमारे",
+    "मुझे", "कृपया", "जरा", "और", "या", "का", "की", "के", "में", "से", "को", "पर", "ने",
+    "क्या", "कैसे", "कैसा", "कैसी", "कहाँ", "कौन", "कितना", "कितने", "कितनी", "चाहिए",
+    "बताएगी", "बताएंगी", "होता", "होती", "होते",
+    # Marathi particles & fillers
+    "सांगा", "सांगू", "सांग", "द्या", "करा", "करावे", "का", "काय", "आहे", "आहेत", "नाही", "नाहीत",
+    "होता", "होती", "होते", "तुमची", "तुमचे", "तुमचा", "आमचे", "आमची", "आमचा", "आपले", "आपली", "आपला",
+    "मला", "तुम्हाला", "आपण", "आणि", "किंवा", "बद्दल", "बदल", "वरून", "मध्ये",
+    "कसे", "कसं", "कशी", "कुठे", "कोणते", "कोणता", "कोणती", "कधी", "मिळेल", "मिळतील", "होईल",
+    "येईल", "शकतो", "शकते", "शकता", "पाहिजे",
+    # Romanized / code-switched particles
+    "aahe", "ahet", "nahi", "nahit", "kay", "kase", "kasa", "kashi", "sanga", "sangu", "dya",
+    "kara", "tumchi", "tumche", "tumcha", "aamche", "aamchi", "aaple", "aapli", "mala", "aani",
+    "kinva", "badal", "baddal", "kiti", "ahe", "hota", "hoti", "pahije", "miltil", "milel",
+    "kya", "hai", "hain", "tha", "thi", "batao", "bataiye", "bataen", "aapki", "aapka", "aapke",
+    "hamara", "hamari", "mujhe", "chahiye", "hoga", "hogi", "sakte", "sakti", "kaun", "kaise",
+    "achha", "achha,", "theek", "thik", "bataengi", "bataegi",
+}
+
+# Devanagari to canonical ASCII entity mapping
+DEVANAGARI_ENTITY_MAP: Dict[str, str] = {
+    # Brand / Phonetic mishearings
+    "निंबल": "nimbus",
+    "निंबर्स": "nimbus",
+    "निम्बर्स": "nimbus",
+    "निम्ब": "nimbus",
+    "लिंब": "nimbus",
+    "निंबा": "nimbus",
+    "निंबस": "nimbus",
+    "नीबस": "nimbus",
+    "निम्बस": "nimbus",
+    "nimble": "nimbus",
+    "nimba": "nimbus",
+    # Products
+    "सीआरएम": "crm",
+    "लीड्स": "leads",
+    "कोट": "quote",
+    "कॅम्पेन्स": "campaigns",
+    "कम्पेन्स": "campaigns",
+    "कम्पेन": "campaigns",
+    "सोशल": "social",
+    "साइट्स": "sites",
+    "बुक्स": "books",
+    "इन्व्हॉइस": "invoice",
+    "इनवॉइस": "invoice",
+    "एक्स्पेन्स": "expense",
+    "एक्सपेन्स": "expense",
+    "पीपल": "people",
+    "रिक्रूट": "recruit",
+    "पेरोल": "payroll",
+    "डेस्क": "desk",
+    "चॅट": "chat",
+    "चैट": "chat",
+    "प्रोजेक्ट्स": "projects",
+    "डॉक्स": "docs",
+    "अनालिटिक्स": "analytics",
+    "एनालिटिक्स": "analytics",
+    "वॉल्ट": "vault",
+    "व्हॉल्ट": "vault",
+    "एसएसओ": "sso",
+    "डेटापाइप": "datapipe",
+    "डेटापाइप्स": "datapipe",
+    "एंडपॉइंट": "endpoint",
+    "एंडपॉईंट": "endpoint",
+    "डॅशबोर्ड्स": "dashboards",
+    "डैशबोर्ड्स": "dashboards",
+    "बोर्ड्स": "boards",
+    "नॉलेज": "knowledge",
+    # Policies
+    "रिफंड": "refund",
+    "परतावा": "refund",
+    "ट्रायल": "trial",
+    "चाचणी": "trial",
+    "कॅन्सेल": "cancel",
+    "कॅन्सल": "cancel",
+    "कॅन्सलेशन": "cancel",
+    "कैंसलेशन": "cancel",
+    "कैंसल": "cancel",
+    "रद्द": "cancel",
+    "अपटाइम": "uptime",
+    "एसटीए": "sla",
+    "एसएलए": "sla",
+    "सुरक्षा": "security",
+    "सिक्युरिटी": "security",
+    "सिक्योरिटी": "security",
+    "सपोर्ट": "support",
+    "मदत": "support",
+    "सहायता": "support",
+    "सूट": "discount",
+    "छूट": "discount",
+    "सवलत": "discount",
+    "स्वस्त": "cheapest",
+    "सस्ता": "cheapest",
+    "महाग": "expensive",
+    "महंगा": "expensive",
+    "मुख्यालय": "headquarters",
+    "कार्यालय": "headquarters",
+    "ऑफिस": "headquarters",
+    "डेटा": "residency",
+    "सर्व्हर": "residency",
+    "बिलिंग": "billing",
+    "पेमेंट": "payment",
+    "भुगतान": "payment",
+    "कॅटलॉग": "catalog",
+    "कैटलॉग": "catalog",
+    "मोफत": "freetier",
+    "मुफ्त": "freetier",
 }
 
 # Key product entity keywords to prevent cross-product mismatch
@@ -104,7 +216,7 @@ POLICY_ENTITIES: Set[str] = {
     "support", "annual", "cheapest", "expensive", "headquarters", "headquarter",
     "location", "located", "based", "residency", "billing", "payment", "uptime",
     "compliance", "gdpr", "freetier", "catalog", "overview", "policy", "policies",
-    "price", "secure", "compliant",
+    "price", "secure", "compliant", "team", "recommendation",
 }
 
 SYNONYM_REPLACEMENTS = [
@@ -125,7 +237,7 @@ SYNONYM_REPLACEMENTS = [
     # Most Expensive
     (r"\b(most expensive|highest price|highest prices|highest cost|highest costs|costliest|most costly)\b", "most expensive"),
     # Cancellation
-    (r"\b(cancel my subscription|cancel subscription|cancellation policy|how to cancel|can i cancel|cancel my plan)\b", "cancel cancellation"),
+    (r"\b(cancel my subscription|cancel subscription|cancellation policy|cancelation policy|how to cancel|can i cancel|cancel my plan)\b", "cancel cancellation"),
     # Annual discount
     (r"\b(annual discount|yearly discount|annual plan discount|yearly billing discount)\b", "annual discount"),
     # Data residency
@@ -164,6 +276,11 @@ SYNONYM_REPLACEMENTS = [
 ]
 
 
+_DOMAIN_FUZZY_VOCAB: List[str] = sorted(
+    w for w in (PRODUCT_ENTITIES | POLICY_ENTITIES) if len(w) >= 5 and w not in {"based", "price", "sites", "leads", "books", "quote"}
+)
+
+
 class VectorEmbeddingEngine:
     """Fast, deterministic sub-millisecond local vector embedding engine.
     Normalizes semantic intents, computes subword character 3-grams, and projects
@@ -181,11 +298,18 @@ class VectorEmbeddingEngine:
         return s
 
     def _tokenize(self, text: str) -> List[str]:
-        clean = re.sub(r"[^\w\s\$\.]", " ", text.lower())
+        clean = re.sub(r"[^\w\s\$\u0900-\u097F]", " ", text.lower())
         tokens = [w for w in clean.split() if len(w) >= 2]
+        repaired: List[str] = []
+        for w in tokens:
+            if w.isascii() and len(w) >= 5 and w not in STOP_WORDS and w not in PRODUCT_ENTITIES and w not in POLICY_ENTITIES:
+                match = difflib.get_close_matches(w, _DOMAIN_FUZZY_VOCAB, n=1, cutoff=0.82)
+                if match:
+                    w = match[0]
+            repaired.append(w)
         if _STEMMER:
-            tokens = [_STEMMER.stem(t) for t in tokens]
-        return tokens
+            repaired = [_STEMMER.stem(t) if t.isascii() else t for t in repaired]
+        return repaired
 
     def _extract_features(self, text: str) -> Dict[int, float]:
         """Extract word tokens, character 3-grams, and domain boosts into hashed feature buckets."""
@@ -195,14 +319,26 @@ class VectorEmbeddingEngine:
         if not tokens:
             return features
 
-        # 1. Word token unigrams (with stop-word downweighting)
+        # If caller only spoke a bare product name (e.g. "निंबस कोट." / "Nimbus CRM."), treat as product overview
+        if len(tokens) == 2 and tokens[0] in {"nimbu", "nimbus"} and tokens[1] in PRODUCT_ENTITIES:
+            tokens.append("overview")
+
+        _MEANINGFUL_NUMS = {"3", "14", "20", "24", "30", "60"}
+        content_tokens: List[str] = []
+
+        # 1. Word token unigrams (downweight stop-words & noisy standalone numbers)
         for t in tokens:
-            weight = 0.3 if t in STOP_WORDS else 2.0
+            is_noisy_num = t.isdigit() and t not in _MEANINGFUL_NUMS
+            is_noise = (t in STOP_WORDS) or is_noisy_num
+            weight = 0.1 if is_noise else 2.0
+            if not is_noise:
+                content_tokens.append(t)
             h = int(hashlib.md5(f"w_{t}".encode("utf-8")).hexdigest(), 16) % self.dim
             features[h] = features.get(h, 0.0) + weight
 
-        # 2. Subword character 3-grams (for morphological & spelling invariance)
-        padded = f" {normalized} "
+        # 2. Subword character 3-grams over content keywords (ignores noisy filler words)
+        trigram_source = " ".join(content_tokens) if content_tokens else " ".join(tokens)
+        padded = f" {trigram_source} "
         for i in range(len(padded) - 2):
             trigram = padded[i : i + 3]
             h = int(hashlib.md5(f"tri_{trigram}".encode("utf-8")).hexdigest(), 16) % self.dim
@@ -210,8 +346,9 @@ class VectorEmbeddingEngine:
 
         # 3. Domain Entity Anchors (heavy weight to guarantee topic fidelity)
         for t in tokens:
-            if t in PRODUCT_ENTITIES or t in POLICY_ENTITIES:
-                h = int(hashlib.md5(f"entity_{t}".encode("utf-8")).hexdigest(), 16) % self.dim
+            ent = DEVANAGARI_ENTITY_MAP.get(t, t)
+            if ent in PRODUCT_ENTITIES or ent in POLICY_ENTITIES:
+                h = int(hashlib.md5(f"entity_{ent}".encode("utf-8")).hexdigest(), 16) % self.dim
                 features[h] = features.get(h, 0.0) + 4.0
 
         return features
@@ -277,7 +414,21 @@ class SemanticResponseCache:
 
     def _extract_entities(self, text: str) -> Set[str]:
         normalized = self.engine.normalize_intent(text)
-        tokens = set(re.findall(r"\b[a-z]{3,}\b", normalized.lower())) | set(re.findall(r"\b[a-z]{3,}\b", text.lower()))
+        tokens = set(re.findall(r"\b[a-z]{3,}\b", normalized.lower())) | set(
+            re.findall(r"\b[a-z]{3,}\b", text.lower())
+        )
+        for t in list(tokens):
+            if len(t) >= 5 and t not in STOP_WORDS and t not in PRODUCT_ENTITIES and t not in POLICY_ENTITIES:
+                match = difflib.get_close_matches(t, _DOMAIN_FUZZY_VOCAB, n=1, cutoff=0.82)
+                if match:
+                    tokens.add(match[0])
+        # Also extract Devanagari mapped entities
+        devanagari_words = re.findall(r"[\u0900-\u097F]+", text) + re.findall(
+            r"[\u0900-\u097F]+", normalized
+        )
+        for dw in devanagari_words:
+            if dw in DEVANAGARI_ENTITY_MAP:
+                tokens.add(DEVANAGARI_ENTITY_MAP[dw])
         entities = (tokens & PRODUCT_ENTITIES) | (tokens & POLICY_ENTITIES)
         return entities
 
@@ -1527,13 +1678,137 @@ class SemanticResponseCache:
         }
 
 
-# Singleton cache instance
+# Singleton cache instances
 _GLOBAL_CACHE: Optional[SemanticResponseCache] = None
+_GLOBAL_CACHE_HI: Optional[Any] = None
+_GLOBAL_CACHE_MR: Optional[Any] = None
+_GLOBAL_CACHE_MULTI: Optional[Any] = None
 
 
-def get_semantic_cache() -> SemanticResponseCache:
-    """Get or create singleton SemanticResponseCache instance."""
-    global _GLOBAL_CACHE
+class MultilingualSemanticCache:
+    """Unified multilingual cache delegating queries across English, Hindi, and Marathi caches."""
+
+    def __init__(self, en_cache: SemanticResponseCache):
+        self._en_cache = en_cache
+        self._hi_cache = None
+        self._mr_cache = None
+
+    def _get_hi(self):
+        if self._hi_cache is None:
+            from semantic_cache_hi import get_semantic_cache as get_cache_hi
+            self._hi_cache = get_cache_hi()
+        return self._hi_cache
+
+    def _get_mr(self):
+        if self._mr_cache is None:
+            from semantic_cache_mr import get_semantic_cache as get_cache_mr
+            self._mr_cache = get_cache_mr()
+        return self._mr_cache
+
+    def get(self, query: str) -> Optional[Tuple[str, float, str]]:
+        # If query contains Devanagari script (Hindi / Marathi)
+        if re.search(r"[\u0900-\u097F]", query):
+            is_marathi = bool(
+                re.search(
+                    r"\b(आहे|आहेत|नाही|नाहीत|करा|करावे|बद्दल|तुम्ही|आपण|किंमत|मिळेल|होईल|काय|कसे|कसं|सांगा|धन्यवाद|आम्ही|आमच्या|आमच्याकडे|आणि|किंवा|मिळते|देतो|देते|पाहिजे|सर्व|सशुल्क|दिवस|दिवसांची|प्लॅन्सवर)\b|ळ",
+                    query,
+                )
+            )
+            is_hindi = bool(
+                re.search(
+                    r"\b(है|हैं|नहीं|करना|होगा|होगी|मिलेगा|मिलेगी|आप|कीमत|क्या|कैसे|बताएं|शुक्रिया|हम|हमारे|हमारी|हमें|और|या|सकते|सकती|चाहिए|रुपये|दिन|दिनों)\b",
+                    query,
+                )
+            )
+
+            mr_res = self._get_mr().get(query)
+            hi_res = self._get_hi().get(query)
+
+            mr_valid = mr_res and mr_res[1] >= 0.70
+            hi_valid = hi_res and hi_res[1] >= 0.70
+
+            if mr_valid and not hi_valid:
+                return mr_res
+            elif hi_valid and not mr_valid:
+                return hi_res
+            elif mr_valid and hi_valid:
+                if is_marathi and not is_hindi:
+                    return mr_res
+                elif is_hindi and not is_marathi:
+                    return hi_res
+                return mr_res if mr_res[1] >= hi_res[1] else hi_res
+
+        # Check English cache
+        en_res = self._en_cache.get(query)
+        if en_res and en_res[1] >= 0.70:
+            return en_res
+
+        # Fallback check across Hindi/Marathi for transliterated queries
+        hi_res = self._get_hi().get(query)
+        mr_res = self._get_mr().get(query)
+        hi_valid = hi_res and hi_res[1] >= 0.75
+        mr_valid = mr_res and mr_res[1] >= 0.75
+        if mr_valid and not hi_valid:
+            return mr_res
+        elif hi_valid and not mr_valid:
+            return hi_res
+        elif mr_valid and hi_valid:
+            return mr_res if mr_res[1] >= hi_res[1] else hi_res
+
+        return None
+
+    def set(self, query: str, response: str, category: str = "dynamic"):
+        if re.search(r"[\u0900-\u097F]", query) or re.search(r"[\u0900-\u097F]", response):
+            is_marathi = bool(
+                re.search(
+                    r"\b(आहे|आहेत|नाही|नाहीत|करा|करावे|बद्दल|तुम्ही|आपण|किंमत|मिळेल|होईल|काय|कसे|कसं|सांगा|धन्यवाद|आम्ही|आमच्या|आमच्याकडे|आणि|किंवा|मिळते|देतो|देते|पाहिजे)\b|ळ",
+                    response or query,
+                )
+            )
+            if is_marathi:
+                self._get_mr().set(query, response, category=category)
+            else:
+                self._get_hi().set(query, response, category=category)
+        else:
+            self._en_cache.set(query, response, category=category)
+
+    def stats(self) -> Dict[str, Any]:
+        return self._en_cache.stats()
+
+
+def get_semantic_cache(language: Optional[str] = None) -> Any:
+    """Get or create singleton SemanticResponseCache instance.
+    Supports language='multi' (default, detects English, Marathi, Hindi),
+    language='en' (English only), language='hi' (Hindi only), or language='mr' (Marathi only).
+    Can also be controlled via AGENT_LANGUAGE, LANGUAGE, or DEEPGRAM_LANGUAGE env variables.
+    """
+    global _GLOBAL_CACHE, _GLOBAL_CACHE_HI, _GLOBAL_CACHE_MR, _GLOBAL_CACHE_MULTI
+    lang = (
+        language
+        or os.getenv("AGENT_LANGUAGE")
+        or os.getenv("LANGUAGE")
+        or os.getenv("DEEPGRAM_LANGUAGE")
+        or "multi"
+    ).lower().strip()
+
+    if lang in ("hi", "hindi"):
+        if _GLOBAL_CACHE_HI is None:
+            from semantic_cache_hi import get_semantic_cache as get_cache_hi
+            _GLOBAL_CACHE_HI = get_cache_hi()
+        return _GLOBAL_CACHE_HI
+    elif lang in ("mr", "marathi"):
+        if _GLOBAL_CACHE_MR is None:
+            from semantic_cache_mr import get_semantic_cache as get_cache_mr
+            _GLOBAL_CACHE_MR = get_cache_mr()
+        return _GLOBAL_CACHE_MR
+    elif lang in ("en", "english"):
+        if _GLOBAL_CACHE is None:
+            _GLOBAL_CACHE = SemanticResponseCache()
+        return _GLOBAL_CACHE
+
+    # Multilingual mode (handles English, Marathi, and Hindi queries dynamically)
     if _GLOBAL_CACHE is None:
         _GLOBAL_CACHE = SemanticResponseCache()
-    return _GLOBAL_CACHE
+    if _GLOBAL_CACHE_MULTI is None:
+        _GLOBAL_CACHE_MULTI = MultilingualSemanticCache(_GLOBAL_CACHE)
+    return _GLOBAL_CACHE_MULTI

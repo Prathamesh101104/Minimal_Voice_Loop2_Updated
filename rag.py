@@ -13,7 +13,61 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
+import numpy as np
 from loguru import logger
+
+from semantic_cache import DEVANAGARI_ENTITY_MAP, VectorEmbeddingEngine
+
+# Additional Hindi & Marathi domain synonyms mapped to English BM25 keywords
+_INDIC_RAG_SYNONYMS: Dict[str, str] = {
+    **DEVANAGARI_ENTITY_MAP,
+    "निंबस": "nimbus",
+    "टीम": "team",
+    "संघ": "team",
+    "दल": "team",
+    "सदस्य": "team",
+    "लोक": "people",
+    "लोकांच्या": "team",
+    "लोगों": "team",
+    "जणांच्या": "team",
+    "जनों": "team",
+    "उत्पादन": "product",
+    "उत्पादने": "products",
+    "उत्पाद": "product",
+    "प्रॉडक्ट": "product",
+    "प्रॉडक्ट्स": "products",
+    "किंमत": "pricing",
+    "किंमती": "pricing",
+    "कीमत": "pricing",
+    "खर्च": "cost",
+    "दर": "price",
+    "प्लॅन": "plan",
+    "प्लॅन्स": "plans",
+    "प्लान": "plan",
+    "प्लान्स": "plans",
+    "योजना": "plan",
+    "माहिती": "overview",
+    "जानकारी": "overview",
+    "वैशिष्ट्ये": "features",
+    "सुविधाएँ": "features",
+    "सुविधा": "features",
+    "शिफारस": "recommendation",
+    "सिफारिश": "recommendation",
+    "पॉलिसी": "policy",
+    "पॉलिसि": "policy",
+    "नीती": "policy",
+    "नीति": "policy",
+    "धोरण": "policy",
+    "कंपनी": "company",
+    "स्टार्टर": "starter",
+    "प्रोफेशनल": "professional",
+    "एंटरप्राइज": "enterprise",
+    "मासिक": "monthly",
+    "वार्षिक": "annual",
+    "सवलत": "discount",
+    "डॉलर": "price",
+    "डॉलर्स": "price",
+}
 
 
 @dataclass
@@ -53,15 +107,30 @@ class SimpleRAG:
         self._df: Dict[str, int] = {}
         self._idf: Dict[str, float] = {}
         self._product_names: Dict[str, str] = {}  # normalized alias -> chunk id
+        self._embedder = VectorEmbeddingEngine()
+        self._chunk_vecs: List[np.ndarray] = []
 
         self._load_and_index()
 
     def _tokenize(self, text: str, filter_stops: bool = False) -> List[str]:
-        """Convert text to normalized lowercase word tokens."""
-        clean = re.sub(r"[^\w\s\$\.]", " ", text.lower())
-        tokens = [w for w in clean.split() if len(w) >= 2]
-        if filter_stops:
-            tokens = [w for w in tokens if w not in STOP_WORDS]
+        """Convert text to normalized lowercase word tokens, expanding Indic synonyms to English."""
+        clean = re.sub(r"[^\w\s\$\u0900-\u097F]", " ", text.lower())
+        raw_tokens = [w for w in clean.split() if len(w) >= 2]
+        tokens: List[str] = []
+        for w in raw_tokens:
+            if filter_stops and w in STOP_WORDS:
+                continue
+            tokens.append(w)
+            mapped = _INDIC_RAG_SYNONYMS.get(w)
+            if not mapped and re.search(r"[\u0900-\u097F]", w):
+                # Strip common Marathi/Hindi case suffixes for lookup
+                stem = re.sub(r"(साठी|मध्ये|बद्दल|कडून|च्या|ची|चा|चे|ला|ने|ना|ही|का|की|के|में|से|को|पर)$", "", w)
+                if stem and stem != w:
+                    mapped = _INDIC_RAG_SYNONYMS.get(stem)
+            if mapped:
+                for mw in mapped.split():
+                    if not filter_stops or mw not in STOP_WORDS:
+                        tokens.append(mw)
         return tokens
 
     def _load_and_index(self):
@@ -452,6 +521,12 @@ class SimpleRAG:
             # Standard smoothed BM25 IDF
             self._idf[t] = math.log(1.0 + (total_docs - df + 0.5) / (df + 0.5))
 
+        # Precompute multilingual embedding vectors for cross-lingual (HI/MR -> EN) retrieval
+        self._chunk_vecs = [
+            self._embedder.embed(f"{c.title} {' '.join(c.keywords)} {c.content}")
+            for c in self.chunks
+        ]
+
         source_name = consolidated_path.name if consolidated_path.exists() else catalog_path.name
         logger.info(f"📚 [SimpleRAG] Successfully linked and indexed {len(self.chunks)} knowledge chunks from '{source_name}'")
 
@@ -475,7 +550,7 @@ class SimpleRAG:
 
         q_tokens = self._tokenize(clean_query, filter_stops=True)
 
-        # Check for comparative queries
+        # Check for comparative queries (English, Marathi & Hindi)
         is_comparative = any(
             w in clean_query
             for w in [
@@ -490,14 +565,34 @@ class SimpleRAG:
                 "budget",
                 "most costly",
                 "price range",
+                # Marathi comparative keywords
+                "स्वस्त",
+                "सगळ्यात स्वस्त",
+                "सगळ्यात",
+                "सर्वात स्वस्त",
+                "कमी किंमत",
+                "किफायतशीर",
+                "महाग",
+                "सर्वात महाग",
+                "कमी किमतीचे",
+                # Hindi comparative keywords
+                "सस्ता",
+                "सबसे सस्ता",
+                "सस्ते",
+                "सबसे सस्ते",
+                "किफायती",
+                "महंगा",
+                "सबसे महंगा",
+                "कम कीमत",
             ]
         )
 
-        # Check for specific product mentions
+        # Check for specific product mentions (both original query and Indic-expanded tokens)
+        expanded_query = " ".join(q_tokens)
         matched_product_chunk_ids: Set[str] = set()
         for alias, cid in self._product_names.items():
             pattern = rf"\b{re.escape(alias)}\b"
-            if re.search(pattern, clean_query):
+            if re.search(pattern, clean_query) or re.search(pattern, expanded_query):
                 matched_product_chunk_ids.add(cid)
 
         # Fuzzy / phonetic product matching (especially over telephony audio)
@@ -519,9 +614,10 @@ class SimpleRAG:
         if not q_tokens and not is_comparative and not matched_product_chunk_ids:
             return []
 
-        # BM25 parameters
+        # BM25 + Multilingual Vector parameters
         k1 = 1.5
         b = 0.75
+        q_vec = self._embedder.embed(clean_query)
 
         scores: List[Tuple[float, KnowledgeChunk]] = []
 
@@ -543,6 +639,12 @@ class SimpleRAG:
                     denom = tf + k1 * (1.0 - b + b * (doc_len / self._avg_doc_len))
                     score += idf * (num / denom)
 
+            # Cross-lingual vector similarity boost (supports pure Hindi/Marathi against English KB)
+            if i < len(self._chunk_vecs):
+                vec_sim = float(np.dot(q_vec, self._chunk_vecs[i]))
+                if vec_sim >= 0.25:
+                    score += vec_sim * 12.0
+
             # ── Keyword & Domain Boosts ──
             # 1. Direct keyword match
             for qt in q_tokens:
@@ -560,13 +662,13 @@ class SimpleRAG:
             # 4. Direct policy name match boost
             if chunk.category == "policy":
                 for kw in chunk.keywords:
-                    if kw in clean_query:
+                    if kw in clean_query or kw in expanded_query:
                         score += 5.0
 
             # 4b. Direct product name & keyword match boost (same parameter as policy)
             if chunk.category == "product":
                 for kw in chunk.keywords:
-                    if kw in clean_query:
+                    if kw in clean_query or kw in expanded_query:
                         score += 5.0
 
             if score >= 3.0:

@@ -984,6 +984,48 @@ callBtn.addEventListener("click", async () => {
   }
 });
 
+// Live Telephony Call via Vobiz /start
+const liveCallBtn = document.getElementById("live-call-btn");
+const livePhoneInput = document.getElementById("live-phone-input");
+const liveCallStatus = document.getElementById("live-call-status");
+
+if (liveCallBtn && livePhoneInput) {
+  liveCallBtn.addEventListener("click", async () => {
+    const rawNumber = livePhoneInput.value.trim();
+    if (!rawNumber) {
+      liveCallStatus.textContent = "Please enter a valid phone number (e.g. +91...)";
+      liveCallStatus.style.color = "#f87171";
+      return;
+    }
+
+    liveCallStatus.textContent = `Initiating outbound call to ${rawNumber}...`;
+    liveCallStatus.style.color = "#38bdf8";
+    liveCallBtn.disabled = true;
+
+    const base = localStorage.getItem("nimbus_telephony_url") || "http://localhost:7860";
+
+    try {
+      const res = await fetch(`${base}/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone_number: rawNumber }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+      }
+      liveCallStatus.textContent = `Call initiated! UUID: ${data.call_uuid || "queued"}. Pick up your phone!`;
+      liveCallStatus.style.color = "#4ade80";
+      appendChatMessage("Live Telephony", `Outbound call to ${rawNumber} triggered via Vobiz.`);
+    } catch (err) {
+      liveCallStatus.textContent = `Failed: ${err.message}. (Ensure python server.py is running on port 7860)`;
+      liveCallStatus.style.color = "#f87171";
+    } finally {
+      liveCallBtn.disabled = false;
+    }
+  });
+}
+
 // Keypad input digits
 const keys = document.querySelectorAll(".phone-key");
 keys.forEach((k) => {

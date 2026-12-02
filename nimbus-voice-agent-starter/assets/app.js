@@ -121,6 +121,10 @@ export function mountHeader(active = "") {
       <a href="index.html" class="brand">${brandMark(34)} Nimbus</a>
       <nav class="nav-links">${links}</nav>
       <div class="nav-cta">
+        <button id="nav-phone-trigger" class="nav-phone-btn" title="Talk to Voice Agent via Virtual Phone Number">
+          <span class="pulse-dot"></span>
+          <span>📞 Call AI Agent</span>
+        </button>
         <a href="pricing.html" class="btn btn-ghost btn-sm">Pricing</a>
         <a href="products.html" class="btn btn-primary btn-sm">Get started</a>
       </div>
@@ -208,6 +212,13 @@ export async function bootstrap(active, renderFn) {
       mountVoiceWidget();
     } catch (e) {
       console.error("AI widget load failed", e);
+    }
+
+    // Mount Virtual Phone Agent Modal
+    try {
+      mountPhoneModal(catalog);
+    } catch (e) {
+      console.error("Phone modal load failed", e);
     }
   } catch (err) {
     console.error(err);
@@ -384,10 +395,13 @@ function mountVoiceWidget() {
       <div class="nimbus-ai-window">
         <div class="nimbus-ai-header">
           <h3>Nimbus AI Assistant</h3>
-          <button class="nimbus-ai-close">Close</button>
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <button class="nimbus-ai-phone-btn" title="Talk via Phone (+91 80715 81621)" style="background: rgba(14,165,233,0.15); border: 1px solid rgba(14,165,233,0.3); color: #38bdf8; border-radius: 999px; font-size: 0.75rem; padding: 3px 8px; cursor: pointer; display: flex; align-items: center; gap: 3px;">📞 Phone</button>
+            <button class="nimbus-ai-close">Close</button>
+          </div>
         </div>
         <div class="nimbus-ai-messages">
-          <div class="nimbus-ai-msg agent">Hi there! I am Nimbus, your voice-enabled AI helper. Speak or type to ask me anything about our software products or your cart!</div>
+          <div class="nimbus-ai-msg agent">Hi there! I am Nimbus, your voice-enabled AI helper. Speak, type, or click '📞 Phone' to talk over our virtual phone number!</div>
         </div>
         <div class="nimbus-ai-input-bar">
           <button class="nimbus-ai-mic-btn" aria-label="Mic">${icon("mic")}</button>
@@ -410,6 +424,12 @@ function mountVoiceWidget() {
 
   btn.addEventListener("click", () => win.classList.toggle("open"));
   close.addEventListener("click", () => win.classList.remove("open"));
+  const phoneBtn = widget.querySelector(".nimbus-ai-phone-btn");
+  if (phoneBtn) {
+    phoneBtn.addEventListener("click", () => {
+      if (window.openNimbusPhoneModal) window.openNimbusPhoneModal();
+    });
+  }
 
   function cleanTextForTTS(text) {
     if (!text) return "";
@@ -551,4 +571,227 @@ function mountVoiceWidget() {
     recognition.start();
   });
 }
+
+// ---- Virtual Phone Voice Agent Modal ----
+export function mountPhoneModal(catalog) {
+  if (document.getElementById("nimbus-phone-modal-backdrop")) return;
+
+  const defaultPhone = catalog?.company?.contact?.phone || "+91 80715 81621";
+  const defaultClean = defaultPhone.replace(/[^\d+]/g, "");
+
+  const modalBackdrop = el("div", {
+    id: "nimbus-phone-modal-backdrop",
+    class: "nb-modal-backdrop",
+    html: `
+      <div class="nb-phone-modal">
+        <div class="nb-modal-head">
+          <div>
+            <h3>📞 Talk to Nimbus Voice Agent</h3>
+            <p>Connect with our AI telephony assistant directly over the phone</p>
+          </div>
+          <button class="nb-modal-close" id="nb-modal-close-btn" aria-label="Close">&times;</button>
+        </div>
+        <div class="nb-modal-body">
+          <!-- Option 1: Inbound Call -->
+          <div class="nb-call-card">
+            <div class="nb-call-card-badge">
+              <span class="pulse-dot"></span> Option 1 · Dial Virtual Number Directly
+            </div>
+            <p style="margin: 0; font-size: 0.85rem; color: var(--slate);">
+              Call our dedicated cloud phone line from any smartphone or landline. The AI voice agent answers automatically with real-time speech!
+            </p>
+            <div class="nb-phone-display-wrap">
+              <span class="nb-phone-number" id="nb-virtual-phone-text">${escapeHtml(defaultPhone)}</span>
+              <div class="nb-phone-actions">
+                <button class="nb-btn-copy" id="nb-copy-phone-btn" title="Copy phone number">📋 Copy</button>
+                <a class="nb-btn-dial" id="nb-dial-link" href="tel:${defaultClean}" title="Dial now">📞 Call</a>
+              </div>
+            </div>
+            <div style="font-size: 0.78rem; color: #16a34a; display: flex; align-items: center; gap: 5px; font-weight: 500;">
+              <span>●</span> Active 24/7 · Powered by Vobiz + Pipecat Voice Loop
+            </div>
+          </div>
+
+          <div class="nb-divider">
+            <span>OR HAVE THE AGENT CALL YOU</span>
+          </div>
+
+          <!-- Option 2: Outbound Call / Instant Callback -->
+          <div class="nb-call-card">
+            <div class="nb-call-card-badge" style="color: #0284c7;">
+              📞 Option 2 · Request Instant Callback
+            </div>
+            <p style="margin: 0 0 0.8rem; font-size: 0.85rem; color: var(--slate);">
+              Enter your mobile number and our AI Voice Agent will call your phone right now.
+            </p>
+            <form class="nb-callback-form" id="nb-callback-form">
+              <div class="nb-input-group">
+                <input type="text" class="nb-input-prefix" id="nb-call-prefix" value="+91" title="Country code">
+                <input type="tel" class="nb-input-tel" id="nb-call-user-num" placeholder="Enter phone number (e.g. 9876543210)" required>
+              </div>
+              <button type="submit" class="nb-btn-callme" id="nb-start-call-btn">
+                <span>📞 Call Me Now</span>
+              </button>
+            </form>
+            <div class="nb-call-status-box" id="nb-call-status-box"></div>
+          </div>
+
+          <!-- Server URL / Config helper -->
+          <details style="font-size: 0.78rem; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 0.8rem;">
+            <summary style="cursor: pointer; user-select: none;">Telephony Server Settings (Advanced)</summary>
+            <div style="margin-top: 0.6rem; display: flex; flex-direction: column; gap: 0.4rem;">
+              <label style="font-size: 0.75rem; color: var(--slate);">FastAPI Backend Server URL (server.py):</label>
+              <div style="display: flex; gap: 6px;">
+                <input type="text" id="nb-server-url-input" class="nb-input-tel" style="padding: 4px 8px; font-size: 0.8rem;" value="${localStorage.getItem("nimbus_telephony_url") || "http://localhost:7860"}">
+                <button type="button" id="nb-save-server-url" class="nb-btn-copy" style="padding: 4px 10px; font-size: 0.75rem;">Save</button>
+              </div>
+              <span style="font-size: 0.72rem; color: var(--faint);">Default is http://localhost:7860 or your public ngrok URL.</span>
+            </div>
+          </details>
+
+          <p class="nb-modal-footer-note">
+            Powered by Vobiz Telephony &amp; Pipecat AI Voice Loop with ultra-low latency audio.
+          </p>
+        </div>
+      </div>
+    `
+  });
+
+  document.body.appendChild(modalBackdrop);
+
+  const closeBtn = modalBackdrop.querySelector("#nb-modal-close-btn");
+  const copyBtn = modalBackdrop.querySelector("#nb-copy-phone-btn");
+  const callbackForm = modalBackdrop.querySelector("#nb-callback-form");
+  const prefixInput = modalBackdrop.querySelector("#nb-call-prefix");
+  const numInput = modalBackdrop.querySelector("#nb-call-user-num");
+  const callBtn = modalBackdrop.querySelector("#nb-start-call-btn");
+  const statusBox = modalBackdrop.querySelector("#nb-call-status-box");
+  const saveUrlBtn = modalBackdrop.querySelector("#nb-save-server-url");
+  const serverUrlInput = modalBackdrop.querySelector("#nb-server-url-input");
+
+  function openModal() {
+    modalBackdrop.classList.add("open");
+    fetchPhoneInfo();
+  }
+
+  function closeModal() {
+    modalBackdrop.classList.remove("open");
+  }
+
+  window.openNimbusPhoneModal = openModal;
+  window.closeNimbusPhoneModal = closeModal;
+
+  closeBtn.addEventListener("click", closeModal);
+  modalBackdrop.addEventListener("click", (e) => {
+    if (e.target === modalBackdrop) closeModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && modalBackdrop.classList.contains("open")) closeModal();
+  });
+
+  // Attach to navbar button & any trigger buttons
+  const navTrigger = document.getElementById("nav-phone-trigger");
+  if (navTrigger) navTrigger.addEventListener("click", openModal);
+
+  document.querySelectorAll(".open-phone-modal, [data-open-phone], #hero-phone-cta").forEach((el) => {
+    el.addEventListener("click", (e) => {
+      e.preventDefault();
+      openModal();
+    });
+  });
+
+  // Copy number
+  copyBtn.addEventListener("click", async () => {
+    const txt = document.getElementById("nb-virtual-phone-text").textContent.trim();
+    try {
+      await navigator.clipboard.writeText(txt);
+      copyBtn.textContent = "✓ Copied!";
+      setTimeout(() => { copyBtn.textContent = "📋 Copy"; }, 2000);
+    } catch {
+      copyBtn.textContent = "Copied!";
+    }
+  });
+
+  // Save server URL
+  saveUrlBtn.addEventListener("click", () => {
+    const url = serverUrlInput.value.trim().replace(/\/$/, "");
+    if (url) {
+      localStorage.setItem("nimbus_telephony_url", url);
+      saveUrlBtn.textContent = "✓ Saved";
+      setTimeout(() => { saveUrlBtn.textContent = "Save"; }, 1500);
+      fetchPhoneInfo();
+    }
+  });
+
+  // Fetch phone info from server
+  async function fetchPhoneInfo() {
+    const base = localStorage.getItem("nimbus_telephony_url") || "http://localhost:7860";
+    try {
+      const res = await fetch(`${base}/phone-info`, { signal: AbortSignal.timeout(2500) });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.formatted) {
+          document.getElementById("nb-virtual-phone-text").textContent = data.formatted;
+        }
+        if (data.phone_number) {
+          document.getElementById("nb-dial-link").href = `tel:${data.phone_number}`;
+        }
+      }
+    } catch {}
+  }
+
+  // Handle Call Me submission
+  callbackForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const prefix = prefixInput.value.trim();
+    const rawNumber = numInput.value.trim();
+    if (!rawNumber) return;
+
+    let fullNumber = rawNumber;
+    if (!fullNumber.startsWith("+")) {
+      fullNumber = (prefix.startsWith("+") ? prefix : `+${prefix}`) + rawNumber.replace(/^0+/, "");
+    }
+
+    statusBox.className = "nb-call-status-box active info";
+    statusBox.innerHTML = `<span>⏳ Initiating outbound call via Vobiz to <strong>${escapeHtml(fullNumber)}</strong>...</span>`;
+    callBtn.disabled = true;
+
+    const base = localStorage.getItem("nimbus_telephony_url") || "http://localhost:7860";
+
+    try {
+      const res = await fetch(`${base}/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone_number: fullNumber }),
+      });
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        throw new Error(data.detail || data.message || `HTTP ${res.status}`);
+      }
+
+      statusBox.className = "nb-call-status-box active success";
+      statusBox.innerHTML = `
+        <div>
+          <div style="font-weight: 700; margin-bottom: 2px;">🎉 Call Initiated!</div>
+          <div>Your phone should ring in a few seconds from <strong>${escapeHtml(document.getElementById("nb-virtual-phone-text").textContent)}</strong>. Pick up to speak with Nimbus AI!</div>
+          <div style="font-size: 0.72rem; opacity: 0.85; margin-top: 4px;">Call UUID: ${escapeHtml(data.call_uuid || "queued")}</div>
+        </div>
+      `;
+    } catch (err) {
+      statusBox.className = "nb-call-status-box active error";
+      statusBox.innerHTML = `
+        <div>
+          <div style="font-weight: 700;">⚠️ Call Failed</div>
+          <div style="font-size: 0.82rem;">${escapeHtml(err.message)}</div>
+          <div style="font-size: 0.74rem; margin-top: 4px; opacity: 0.9;">Ensure Python server is running (<code>python server.py</code>) on <code>${escapeHtml(base)}</code> and Vobiz credentials are set in .env.</div>
+        </div>
+      `;
+    } finally {
+      callBtn.disabled = false;
+    }
+  });
+}
+
 

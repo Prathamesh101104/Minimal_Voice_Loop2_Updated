@@ -937,19 +937,34 @@
           </div>
         </div>
 
-        <!-- Tab 2: Phone Simulator -->
+        <!-- Tab 2: Phone Simulator & Live Telephony -->
         <div id="panel-phone" style="display: none; flex-direction: column; gap: 1.2rem;">
           <div class="phone-body">
-            <h3 style="font-size: 1.1rem; margin: 0; font-weight: 600; text-align: center;">Nimbus Public Phone Line</h3>
-            <p style="font-size: 0.8rem; color: var(--text-muted); text-align: center; margin: 0;">Dial (+1) 800-555-0142 to connect with support. Secure additions and checkouts will request code OTP authentication.</p>
+            <h3 style="font-size: 1.1rem; margin: 0; font-weight: 600; text-align: center;">Nimbus Virtual Phone Line (Vobiz Telephony)</h3>
+            <p style="font-size: 0.8rem; color: var(--text-muted); text-align: center; margin: 0;">Dedicated virtual phone number connected to Pipecat Voice Agent. Dial directly from any real mobile phone or test below.</p>
             
             <div style="width: 100%; display: flex; flex-direction: column; gap: 0.3rem;">
-              <input type="text" id="phone-number-display" class="input-glass" value="+1 (800) 555-0142" style="text-align: center; font-size: 1.3rem; letter-spacing: 1px; font-weight: 600;" readonly>
-              <div id="phone-status" class="phone-status" style="text-align: center; font-weight: 500;">Idle</div>
+              <input type="text" id="phone-number-display" class="input-glass" value="+91 80715 81621" style="text-align: center; font-size: 1.3rem; letter-spacing: 1px; font-weight: 600; color: #38bdf8;" readonly>
+              <div id="phone-status" class="phone-status" style="text-align: center; font-weight: 500;">Virtual Line Active · Ready for Calls</div>
             </div>
 
-            <!-- Dial buttons -->
-            <button id="phone-call-btn" class="btn-call dial">Call Nimbus Line</button>
+            <!-- Trigger Real Phone Call via Vobiz -->
+            <div style="width: 100%; background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(14, 165, 233, 0.2); border-radius: 12px; padding: 0.8rem; display: flex; flex-direction: column; gap: 0.5rem;">
+              <div style="font-size: 0.82rem; font-weight: 600; color: #38bdf8; display: flex; align-items: center; gap: 5px;">
+                <span>📞</span> Test Live Telephony Call to Your Phone
+              </div>
+              <div style="display: flex; gap: 0.5rem;">
+                <input type="tel" id="live-phone-input" class="input-glass" placeholder="Enter phone number (+91...)" style="flex: 1; font-size: 0.85rem;">
+                <button type="button" id="live-call-btn" class="btn btn-primary" style="padding: 0.5rem 1rem; white-space: nowrap; font-size: 0.85rem;">Call Me</button>
+              </div>
+              <div id="live-call-status" style="font-size: 0.78rem; color: #94a3b8; min-height: 16px;"></div>
+            </div>
+
+            <!-- Browser Phone Simulator -->
+            <div style="width: 100%; border-top: 1px solid var(--glass-border); padding-top: 0.8rem;">
+              <div style="font-size: 0.8rem; font-weight: 600; color: #cbd5e1; margin-bottom: 0.5rem; text-align: center;">Browser Audio Simulator</div>
+              <button id="phone-call-btn" class="btn-call dial">Call Nimbus Line</button>
+            </div>
 
             <!-- Phone numeric keypad -->
             <div class="phone-pad">

@@ -11,6 +11,7 @@ from loguru import logger
 from pipecat.frames.frames import (
     EndFrame,
     Frame,
+    LLMContextFrame,
     LLMFullResponseEndFrame,
     LLMTextFrame,
     MetricsFrame,
@@ -63,13 +64,22 @@ class CallTelemetryCollector(FrameProcessor):
 
     def _finalize_current_turn(self):
         if self._current_turn is not None:
+            # Clean prompt injection and retrieved knowledge from user_query
+            if self._current_turn.get("user_query"):
+                raw_q = self._current_turn["user_query"]
+                self._current_turn["user_query"] = raw_q.split("\n\n[Retrieved Website Knowledge]:")[0].split("[Retrieved Website Knowledge]:")[0].strip()
+
             # Fallback: if user_query is empty, extract latest user query from context
+            # ONLY if it hasn't already been recorded in a prior turn (avoids phantom duplicate turns)
             if not self._current_turn.get("user_query") and self.context:
                 try:
                     msgs = getattr(self.context, "messages", []) or []
                     user_msgs = [m.get("content", "") for m in msgs if m.get("role") == "user" and m.get("content")]
                     if user_msgs:
-                        self._current_turn["user_query"] = user_msgs[-1]
+                        clean_q = user_msgs[-1].split("\n\n[Retrieved Website Knowledge]:")[0].split("[Retrieved Website Knowledge]:")[0].strip()
+                        prior_queries = [t.get("user_query") for t in self.turns if t.get("user_query")]
+                        if not prior_queries or clean_q != prior_queries[-1]:
+                            self._current_turn["user_query"] = clean_q
                 except Exception:
                     pass
 
@@ -123,6 +133,17 @@ class CallTelemetryCollector(FrameProcessor):
             if getattr(frame, "response", None) and not turn["agent_text"]:
                 turn["agent_text"] = frame.response
 
+        # 2c. LLMContextFrame -> captures latest user query directly from context
+        elif isinstance(frame, LLMContextFrame):
+            msgs = getattr(frame.context, "messages", []) or []
+            for i in range(len(msgs) - 1, -1, -1):
+                m = msgs[i]
+                if m.get("role") == "user" and m.get("content"):
+                    clean_q = m["content"].split("\n\n[Retrieved Website Knowledge]:")[0].strip()
+                    turn = self._get_or_create_turn()
+                    turn["user_query"] = clean_q
+                    break
+
         # 3. Agent speech text frames -> captures agent response
         elif isinstance(frame, (TTSTextFrame, LLMTextFrame, TTSSpeakFrame, TextFrame)):
             text = getattr(frame, "text", "")
@@ -165,8 +186,8 @@ class CallTelemetryCollector(FrameProcessor):
         # Pass frame along pipeline
         await self.push_frame(frame, direction)
 
-    def finalize(self, status: str = "completed"):
-        """Save call scorecard and telemetry."""
+    def finalize(self, status: str = "completed", language: Optional[str] = None):
+        """Save call scorecard, conversation analysis, and telemetry."""
         if self._is_saved:
             return
         self._finalize_current_turn()
@@ -178,11 +199,14 @@ class CallTelemetryCollector(FrameProcessor):
                 duration_seconds=duration,
                 status=status,
                 tokens=self._tokens,
+                language=language,
             )
             self._is_saved = True
+            analysis = record.get("conversation_analysis", {})
             logger.info(
-                f"📊 [Telemetry] Saved metrics for call {self.call_id}: "
-                f"{len(self.turns)} turns, avg TTFA: {record['summary']['avg_ttfa_ms']}ms"
+                f"📊 [Telemetry] Saved metrics & conversation analysis for call {self.call_id}: "
+                f"{len(self.turns)} turns, Language: {analysis.get('detected_language')}, "
+                f"Sentiment: {analysis.get('sentiment')}, avg TTFA: {record['summary']['avg_ttfa_ms']}ms"
             )
         except Exception as e:
             logger.error(f"Failed to save metrics for call {self.call_id}: {e}")

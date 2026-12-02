@@ -699,3 +699,319 @@ textarea.inp { resize: vertical; }
 @media (max-width: 700px) {
   .settings-grid, .grid-controls, .tool-toggles { grid-template-columns: 1fr; }
 }
+
+/* ========================================================
+   Virtual Phone Voice Agent Integration & Modal Styles
+   ======================================================== */
+.btn-phone {
+  background: linear-gradient(135deg, #0ea5e9, #6366f1) !important;
+  color: #fff !important;
+  border: none !important;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  box-shadow: 0 4px 14px rgba(14, 165, 233, 0.35);
+  transition: all 0.2s ease;
+  cursor: pointer;
+}
+.btn-phone:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 20px rgba(14, 165, 233, 0.45);
+}
+.nav-phone-btn {
+  background: rgba(99, 102, 241, 0.1);
+  color: var(--indigo-dark) !important;
+  border: 1px solid rgba(99, 102, 241, 0.25);
+  border-radius: 999px;
+  padding: 0.4rem 0.95rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  transition: all 0.2s;
+  cursor: pointer;
+}
+.nav-phone-btn:hover {
+  background: var(--grad-brand);
+  color: #fff !important;
+  border-color: transparent;
+  box-shadow: 0 4px 16px rgba(99, 102, 241, 0.35);
+}
+.nav-phone-btn .pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
+  animation: greenPulse 1.8s infinite;
+}
+@keyframes greenPulse {
+  0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7); }
+  70% { transform: scale(1); box-shadow: 0 0 0 6px rgba(34, 197, 94, 0); }
+  100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+}
+
+/* Modal */
+.nb-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(11, 16, 32, 0.7);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  z-index: 100000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+.nb-modal-backdrop.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+.nb-phone-modal {
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  width: 100%;
+  max-width: 520px;
+  box-shadow: 0 25px 60px -15px rgba(11, 16, 32, 0.35);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  transform: translateY(20px) scale(0.96);
+  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+.nb-modal-backdrop.open .nb-phone-modal {
+  transform: translateY(0) scale(1);
+}
+.nb-modal-head {
+  padding: 1.3rem 1.6rem;
+  background: linear-gradient(135deg, #0b1020, #131a2e);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.nb-modal-head h3 {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 1.25rem;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.nb-modal-head p {
+  margin: 0.25rem 0 0;
+  font-size: 0.82rem;
+  color: #94a3b8;
+}
+.nb-modal-close {
+  background: rgba(255, 255, 255, 0.1);
+  border: none;
+  color: #fff;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  font-size: 1.2rem;
+  transition: background 0.2s;
+}
+.nb-modal-close:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+.nb-modal-body {
+  padding: 1.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.3rem;
+  max-height: calc(85vh - 100px);
+  overflow-y: auto;
+}
+.nb-call-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 1.2rem;
+  background: var(--bg-soft);
+  position: relative;
+  transition: border-color 0.2s;
+}
+.nb-call-card:hover {
+  border-color: #cbd5e1;
+}
+.nb-call-card-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--indigo);
+  margin-bottom: 0.4rem;
+}
+.nb-phone-display-wrap {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.8rem 1rem;
+  margin: 0.8rem 0;
+}
+.nb-phone-number {
+  font-family: var(--display);
+  font-size: 1.45rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+}
+.nb-phone-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+.nb-btn-copy, .nb-btn-dial {
+  padding: 0.45rem 0.8rem;
+  border-radius: 8px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  transition: all 0.2s;
+}
+.nb-btn-copy {
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  color: var(--slate);
+}
+.nb-btn-copy:hover {
+  background: #e2e8f0;
+  color: var(--ink);
+}
+.nb-btn-dial {
+  background: #22c55e;
+  border: none;
+  color: #fff !important;
+}
+.nb-btn-dial:hover {
+  background: #16a34a;
+}
+.nb-divider {
+  display: flex;
+  align-items: center;
+  text-align: center;
+  color: var(--faint);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.nb-divider::before, .nb-divider::after {
+  content: '';
+  flex: 1;
+  border-bottom: 1px solid var(--line);
+}
+.nb-divider span {
+  padding: 0 0.8rem;
+}
+.nb-callback-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.nb-input-group {
+  display: flex;
+  gap: 0.5rem;
+}
+.nb-input-prefix {
+  width: 75px;
+  padding: 0.7rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  font-weight: 600;
+  font-size: 0.95rem;
+  text-align: center;
+  color: var(--slate);
+}
+.nb-input-tel {
+  flex: 1;
+  padding: 0.7rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 0.95rem;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+.nb-input-tel:focus {
+  border-color: var(--indigo);
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
+}
+.nb-btn-callme {
+  background: var(--grad-brand);
+  color: #fff;
+  border: none;
+  border-radius: 10px;
+  padding: 0.75rem 1.2rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  transition: all 0.2s;
+  box-shadow: 0 4px 14px rgba(79, 70, 229, 0.35);
+}
+.nb-btn-callme:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(79, 70, 229, 0.45);
+}
+.nb-btn-callme:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+.nb-call-status-box {
+  border-radius: 10px;
+  padding: 0.8rem 1rem;
+  font-size: 0.88rem;
+  display: none;
+  animation: fadeIn 0.25s ease;
+}
+.nb-call-status-box.active {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.nb-call-status-box.info {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+}
+.nb-call-status-box.success {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #166534;
+}
+.nb-call-status-box.error {
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #991b1b;
+}
+.nb-modal-footer-note {
+  font-size: 0.78rem;
+  color: var(--muted);
+  text-align: center;
+  margin: 0;
+}
+

@@ -9,6 +9,7 @@ and handle subsequent WebSocket connections for Media Streams.
 import base64
 import json
 import os
+import re
 import sys
 import urllib.parse
 from contextlib import asynccontextmanager
@@ -30,6 +31,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from bot import bot, close_sarvam_session
 from pipecat.runner.types import WebSocketRunnerArguments
@@ -228,6 +230,29 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Mount pre-recorded audio assets directory
+assets_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+if os.path.exists(assets_dir):
+    app.mount("/assets", StaticFiles(directory=assets_dir), name="assets"
+)
+
+
+@app.get("/phone-info")
+async def get_phone_info():
+    """Return virtual phone number info for website integration."""
+    vobiz_number = os.getenv("VOBIZ_PHONE_NUMBER", "+918071581621")
+    formatted = vobiz_number
+    if vobiz_number.startswith("+91") and len(vobiz_number) == 13:
+        formatted = f"+91 {vobiz_number[3:8]} {vobiz_number[8:]}"
+    elif vobiz_number.startswith("+1") and len(vobiz_number) == 12:
+        formatted = f"+1 ({vobiz_number[2:5]}) {vobiz_number[5:8]}-{vobiz_number[8:]}"
+    return JSONResponse({
+        "phone_number": vobiz_number,
+        "formatted": formatted,
+        "status": "ready",
+        "agent": "Nimbus AI Voice Agent"
+    })
+
 
 @app.post("/start")
 async def initiate_outbound_call(request: Request) -> JSONResponse:
@@ -243,8 +268,15 @@ async def initiate_outbound_call(request: Request) -> JSONResponse:
                 status_code=400, detail="Missing 'phone_number' in the request body"
             )
 
-        # Extract the phone number to dial
-        phone_number = str(data["phone_number"])
+        # Extract the phone number to dial and normalize format
+        raw_number = str(data["phone_number"]).strip()
+        cleaned_number = re.sub(r"[\s\-\(\)]", "", raw_number)
+        if not cleaned_number.startswith("+"):
+            if len(cleaned_number) == 10:
+                cleaned_number = f"+91{cleaned_number}"
+            else:
+                cleaned_number = f"+{cleaned_number}"
+        phone_number = cleaned_number
 
         # Extract body data if provided
         body_data = data.get("body", {})
@@ -372,7 +404,6 @@ async def get_answer_xml(
     </Speak>
     <Dial>{agent_number}</Dial>
 </Response>"""
-
             print(f"[ANSWER] Transferring to: {agent_number}")
             print(f"[ANSWER] Returning Dial XML")
             print("[ANSWER] ========== ANSWER XML END (TRANSFER) ==========\n")
@@ -456,6 +487,71 @@ async def get_answer_xml(
     except Exception as e:
         print(f"Error generating answer XML: {e}")
         raise HTTPException(status_code=500, detail=f"Failed to generate XML: {str(e)}")
+
+
+
+
+@app.api_route("/gather-language", methods=["GET", "POST"])
+async def gather_language(
+    request: Request,
+    CallUUID: str = Query(None),
+    call_uuid: str = Query(None),
+    Digits: str = Query(None),
+    digits: str = Query(None),
+) -> HTMLResponse:
+    """Handles DTMF keypad language selection gathered by Vobiz from the phone handset."""
+    print("\n[IVR GATHER] ========== GATHER LANGUAGE CALLBACK ==========")
+
+    resolved_call_uuid = CallUUID or call_uuid or request.query_params.get("CallUUID") or request.query_params.get("call_uuid")
+    resolved_digits = Digits or digits or request.query_params.get("Digits") or request.query_params.get("digits")
+
+    if request.method == "POST":
+        try:
+            form = await request.form()
+            resolved_call_uuid = resolved_call_uuid or form.get("CallUUID") or form.get("call_uuid")
+            resolved_digits = resolved_digits or form.get("Digits") or form.get("digits")
+        except Exception:
+            pass
+
+    digits_str = str(resolved_digits or "").strip()
+    print(f"[IVR GATHER] Call UUID: {resolved_call_uuid}, Digits: '{digits_str}'")
+
+    # Map DTMF digits to language: 1 -> mr (Marathi), 2 -> hi (Hindi), 3 -> en (English)
+    if digits_str == "1":
+        selected_lang = "mr"
+    elif digits_str == "2":
+        selected_lang = "hi"
+    elif digits_str == "3":
+        selected_lang = "en"
+    else:
+        selected_lang = "en"
+
+    print(f"[IVR GATHER] Selected language: '{selected_lang}' for call {resolved_call_uuid}")
+
+    host, protocol = get_host_and_protocol(request)
+    base_ws_url = get_websocket_url(host)
+
+    query_params = []
+    if resolved_call_uuid:
+        query_params.append(f"call_uuid={resolved_call_uuid}")
+    query_params.append(f"lang={selected_lang}")
+
+    ws_url = f"{base_ws_url}?{'&amp;'.join(query_params)}"
+
+    vobiz_encoding = os.getenv("VOBIZ_ENCODING", "audio/x-mulaw")
+    vobiz_rate = int(os.getenv("VOBIZ_SAMPLE_RATE", "8000"))
+    vobiz_content_type = f"{vobiz_encoding};rate={vobiz_rate}"
+
+    # Note: Call recording is already initiated in /answer with recordSession="true".
+    # Do NOT emit <Record> here to avoid generating duplicate recording files.
+    xml_content = f"""<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+    <Stream bidirectional="true" contentType="{vobiz_content_type}" keepCallAlive="true">{ws_url}</Stream>
+</Response>"""
+
+    print(f"[IVR GATHER] Returning Stream XML with lang={selected_lang}:\n{xml_content}")
+    print("[IVR GATHER] ========== GATHER LANGUAGE END ==========\n")
+    return HTMLResponse(content=xml_content, media_type="application/xml")
 
 
 @app.api_route("/recording-finished", methods=["GET", "POST"])
@@ -567,15 +663,47 @@ async def recording_ready(request: Request) -> HTMLResponse:
                 async with session.get(recording_url, headers=headers) as resp:
                     if resp.status == 200:
                         audio_data = await resp.read()
-                        filepath = f"recordings/{recording_filename}"
+
+                        # Detect actual format from headers: RIFF header indicates a WAV file
+                        is_wav = audio_data[:4] == b"RIFF"
+                        base_name = os.path.splitext(recording_filename)[0]
+                        saved_filename = f"{base_name}.wav" if is_wav else f"{base_name}.mp3"
+                        filepath = f"recordings/{saved_filename}"
                         with open(filepath, "wb") as f:
                             f.write(audio_data)
+
+                        # Auto-mix 2-channel stereo telephony recording so both User (Left) & Bot (Right) are heard on all speakers.
+                        # Overwrites filepath directly so only 1 balanced recording file is kept per call.
+                        if is_wav:
+                            try:
+                                import wave
+                                import numpy as np
+                                with wave.open(filepath, "rb") as w:
+                                    nch = w.getnchannels()
+                                    nframes = w.getnframes()
+                                    fr = w.getframerate()
+                                    raw = w.readframes(nframes)
+                                if nch == 2:
+                                    arr = np.frombuffer(raw, dtype=np.int16)
+                                    u = arr[0::2].astype(np.float32) * 1.5  # Channel 0: Caller/User (boosted)
+                                    b = arr[1::2].astype(np.float32)        # Channel 1: Bot/Assistant
+                                    mixed = np.clip((u + b) * 0.6, -32767, 32767).astype(np.int16)
+                                    with wave.open(filepath, "wb") as mw:
+                                        mw.setnchannels(1)
+                                        mw.setsampwidth(2)
+                                        mw.setframerate(fr)
+                                        mw.writeframes(mixed.tobytes())
+                                    print(f"🎙️  Created balanced mixed audio (User + Bot): {filepath}")
+                            except Exception as mix_err:
+                                print(f"[WARN] Failed to auto-mix recording channels: {mix_err}")
+
                         abs_filepath = os.path.abspath(filepath)
+                        file_size = os.path.getsize(filepath)
                         print(f"\n========================================================")
                         print(f"🎙️  RECORDING DOWNLOADED SUCCESSFULLY!")
-                        print(f"📄  File Name: {recording_filename}")
+                        print(f"📄  File Name: {saved_filename}")
                         print(f"📁  Saved At:  {abs_filepath}")
-                        print(f"📦  File Size: {len(audio_data):,} bytes")
+                        print(f"📦  File Size: {file_size:,} bytes")
                         print(f"========================================================\n")
                     else:
                         print(f"[RECORDING CALLBACK] [FAIL] Download failed: HTTP {resp.status}")

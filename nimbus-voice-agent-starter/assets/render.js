@@ -65,6 +65,7 @@ export function renderHome(catalog) {
             )}</p>
             <div class="hero-actions">
               <a href="products.html" class="btn btn-primary">Explore products ${icon("arrow")}</a>
+              <button type="button" class="btn btn-phone" id="hero-phone-cta">📞 Talk to Voice Agent</button>
               <a href="pricing.html" class="btn btn-ghost">See pricing</a>
             </div>
             <div class="hero-trust"><span class="pill"><span class="dot"></span>${escapeHtml(
@@ -527,8 +528,11 @@ export function renderSupport(catalog) {
           html: `<h2>Still need help?</h2>
             <p>Sales: ${escapeHtml(c.contact?.sales || "")} &middot; Support: ${escapeHtml(
             c.contact?.support || ""
-          )} &middot; ${escapeHtml(c.contact?.phone || "")}</p>
-            <a href="products.html" class="btn btn-light">Browse products ${icon("arrow")}</a>`,
+          )} &middot; <strong>AI Voice Agent: ${escapeHtml(c.contact?.phone || "+91 80715 81621")}</strong></p>
+            <div style="display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 1.2rem;">
+              <button type="button" class="btn btn-phone open-phone-modal">📞 Talk to Voice Agent Now</button>
+              <a href="products.html" class="btn btn-light">Browse products ${icon("arrow")}</a>
+            </div>`,
         }),
       ]),
     ])

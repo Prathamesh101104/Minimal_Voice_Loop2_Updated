@@ -85,10 +85,10 @@
   var panel = document.createElement("div");
   panel.id = "nb-panel";
   panel.innerHTML =
-    '<div id="nb-head"><div>Talk to Nimbus<small>Text or voice · full tools</small></div>' +
-    '<div class="hbtns"><button id="nb-gear" title="Agent settings">&#9881;</button><button id="nb-x" aria-label="Close">&times;</button></div></div>' +
+    '<div id="nb-head"><div>Talk to Nimbus<small>Text, voice & phone · full tools</small></div>' +
+    '<div class="hbtns"><button id="nb-phone" title="Call via Virtual Phone (+91 80715 81621)" style="background:transparent;border:none;color:#fff;font-size:16px;cursor:pointer;line-height:1;padding:2px 4px;">&#128222;</button><button id="nb-gear" title="Agent settings">&#9881;</button><button id="nb-x" aria-label="Close">&times;</button></div></div>' +
     '<div id="nb-settings"></div>' +
-    '<div id="nb-msgs"><div class="nb-m nb-sys">Ask by typing, or tap the mic to talk. Try "add Nimbus CRM Pro to my cart".</div></div>' +
+    '<div id="nb-msgs"><div class="nb-m nb-sys">Ask by typing, tap mic, or click &#128222; to talk over our virtual phone number (+91 80715 81621).</div></div>' +
     '<div id="nb-status"></div>' +
     '<form id="nb-form"><button id="nb-mic" type="button" title="Voice"><svg viewBox="0 0 24 24" width="18" height="18"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"/></svg></button>' +
     '<input id="nb-in" autocomplete="off" placeholder="Ask Nimbus..." /><button id="nb-send" type="submit">Send</button></form>';
@@ -96,7 +96,15 @@
 
   var msgs = panel.querySelector("#nb-msgs"), input = panel.querySelector("#nb-in"),
       sendBtn = panel.querySelector("#nb-send"), micBtn = panel.querySelector("#nb-mic"),
-      statusEl = panel.querySelector("#nb-status");
+      statusEl = panel.querySelector("#nb-status"), phoneBtn = panel.querySelector("#nb-phone");
+
+  if (phoneBtn) {
+    phoneBtn.addEventListener("click", function () {
+      if (window.openNimbusPhoneModal) {
+        window.openNimbusPhoneModal();
+      }
+    });
+  }
 
   function add(role, text) { var d = document.createElement("div"); d.className = "nb-m nb-" + role; d.textContent = text; msgs.appendChild(d); msgs.scrollTop = msgs.scrollHeight; return d; }
   function status(t) { statusEl.textContent = t || ""; }
