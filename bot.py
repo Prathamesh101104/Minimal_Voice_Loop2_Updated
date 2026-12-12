@@ -250,6 +250,8 @@ class SemanticRAGProcessor(FrameProcessor):
         self._pending_user_query: Optional[str] = None
         self._llm_response_buffer: List[str] = []
         self._lang_selector: Optional[Any] = None
+        self._partial_query_buffer: Optional[str] = None
+        self._partial_query_ts: float = 0.0
 
     def set_lang_selector(self, lang_selector: Any):
         self._lang_selector = lang_selector
@@ -302,25 +304,66 @@ class SemanticRAGProcessor(FrameProcessor):
                 # Extract clean user query
                 clean_query = user_text.split("\n\n[Retrieved Website Knowledge]:")[0].strip()
 
-                # Clean leading conversational filler sounds (e.g. "Hmm hmm Can you give me...")
-                clean_query = re.sub(r"^(hmm+|uh+|um+|ah+|oh+|ok+|okay)[,\s]+", "", clean_query, flags=re.IGNORECASE).strip()
-                clean_query = re.sub(r"^(hmm+|uh+|um+|ah+|oh+|ok+|okay)[,\s]+", "", clean_query, flags=re.IGNORECASE).strip()
+                # Clean leading/trailing conversational filler sounds (EN/HI/MR)
+                clean_query = re.sub(r"^(?:hmm+|uh+|um+|ah+|oh+|ok+|okay|हम्म+|ह्म्म्म+|उम्म+|अम्म+|हं)[,\s।\.]*", "", clean_query, flags=re.IGNORECASE).strip()
+                clean_query = re.sub(r"^(?:hmm+|uh+|um+|ah+|oh+|ok+|okay|हम्म+|ह्म्म्म+|उम्म+|अम्म+|हं)[,\s।\.]*", "", clean_query, flags=re.IGNORECASE).strip()
+                clean_query = re.sub(r"[,\s।\.]*(?:hmm+|uh+|um+|हम्म+|ह्म्म्म+|उम्म+|अम्म+)[,\s।\.]*$", "", clean_query, flags=re.IGNORECASE).strip()
 
                 # ── Thinking / Filler-Only Guard (EN, HI, MR) ──
-                # If the caller only uttered hesitation/thinking/connector words while deciding what to ask next
-                # (e.g. "आणि", "आणि ते", "अच्छा", "और", "and", "um"), do NOT trigger cache or LLM.
+                # If the caller only uttered hesitation/thinking/connector words while framing their question
+                # (e.g. "hmm", "हम्म", "आणि", "अच्छा", "और", "तर", "मग"), silently ignore so they get breathing space.
                 _THINKING_FILLERS = {
                     # English
-                    "uh", "um", "umm", "hmm", "hm", "ah", "oh", "er", "erm", "and", "so", "well",
+                    "uh", "um", "umm", "hmm", "hm", "hmmm", "ah", "oh", "er", "erm", "and", "so", "well",
                     "like", "wait", "hold on", "one second", "one minute", "let me think", "ok", "okay",
                     # Marathi
-                    "अच्छा", "आणि", "ते", "आणि ते", "बघू", "थांबा", "एक मिनिट", "एक सेकंड", "म्हणजे", "हं", "अं", "अह",
+                    "अच्छा", "आणि", "ते", "आणि ते", "बघू", "थांबा", "एक मिनिट", "एक सेकंड", "म्हणजे", "म्हणजे ते",
+                    "हं", "हम्म", "ह्म्म्म", "अं", "अह", "तर", "मग", "बरं", "हो", "ओके", "अरे", "बस", "हं बस",
                     # Hindi
-                    "और", "अच्छा और", "तो", "मतलब", "एक मिनट", "एक सेकंड", "रुकिए", "हाँ", "हूँ", "देखते हैं",
+                    "और", "अच्छा और", "अच्छा तो", "तो", "मतलब", "एक मिनट", "एक सेकंड", "रुकिए", "हाँ", "हां",
+                    "हूँ", "हम्म", "ह्म्म्म", "उम्म", "अम्म", "आँ", "देखते हैं", "ठीक है", "ओके", "अरे",
                 }
-                _stripped_tokens = re.sub(r"[^\w\s\u0900-\u097F]", "", clean_query.lower()).split()
+                _stripped_tokens = re.sub(r"[^\w\s\u0900-\u0963\u0966-\u097F]", "", clean_query.lower()).split()
                 if not _stripped_tokens or " ".join(_stripped_tokens) in _THINKING_FILLERS or all(t in _THINKING_FILLERS for t in _stripped_tokens):
-                    logger.info(f"🤫 [ThinkingGuard] Ignoring filler/thinking utterance: '{clean_query}'")
+                    logger.info(f"🤫 [ThinkingGuard] Giving breathing space for filler/thinking utterance: '{clean_query}'")
+                    if user_msg in msgs:
+                        msgs.remove(user_msg)
+                    return
+
+                # Stitch any buffered half-question fragment (within 5s) onto the caller's continuation
+                if self._partial_query_buffer and (time.monotonic() - self._partial_query_ts) <= 5.0:
+                    clean_query = f"{self._partial_query_buffer} {clean_query}".strip()
+                    if user_msg:
+                        user_msg["content"] = clean_query
+                    logger.info(f"🔗 [PartialQuery] Stitched buffered half-question -> '{clean_query}'")
+                self._partial_query_buffer = None
+
+                # Buffer incomplete/half-framed questions so the caller can pause and finish without interruption
+                _is_conditional_start = bool(
+                    re.match(
+                        r"^(?:(?:अच्छा|ओके|तो|तर|well|so|ok|okay)[,\s।\.]*)?(?:अगर|यदि|जर|suppose|if\s+i\s+have|if\s+we\s+have)(?![\w\u0900-\u0963\u0966-\u097F])",
+                        clean_query,
+                        flags=re.IGNORECASE,
+                    )
+                )
+                _has_question_completion = bool(
+                    re.search(
+                        r"\?|(?<![\w\u0900-\u0963\u0966-\u097F])(क्या|कौन|कैसे|कितना|कितने|बताइए|बताएं|काय|कोणते|कोणतं|कोणता|सांगा|सांगाल)(?![\w\u0900-\u0963\u0966-\u097F])|\b(which|what|how|should|recommend|buy|cost|price|tell)\b",
+                        clean_query,
+                        flags=re.IGNORECASE,
+                    )
+                )
+                _ends_dangling = bool(
+                    re.search(
+                        r"(?:\b(?:and|or|with|for|if|to|of|that|about|what's|what\s+is)|(?<![\w\u0900-\u0963\u0966-\u097F])(?:की\s+टीम|के\s+लिए|बद्दल|ची|चा|चे|आणि|और|तो|तर))\s*[,\.\।]*$",
+                        clean_query,
+                        flags=re.IGNORECASE,
+                    )
+                )
+                if (_is_conditional_start and not _has_question_completion) or (_ends_dangling and not _has_question_completion and len(clean_query.split()) <= 10):
+                    self._partial_query_buffer = clean_query
+                    self._partial_query_ts = time.monotonic()
+                    logger.info(f"⏳ [PartialQuery] Buffering incomplete half-question for breathing space: '{clean_query}'")
                     if user_msg in msgs:
                         msgs.remove(user_msg)
                     return
@@ -403,17 +446,21 @@ class SemanticRAGProcessor(FrameProcessor):
                 clean_query = re.sub(r"^\d+[\s,]+(?=nimbus\b)", "", clean_query, flags=re.IGNORECASE)
                 clean_query = re.sub(r"\b(nimba'?s?\s*show|nimbal\s*s\s*s\s*o|nimbus\s*s\s*s\s*o|nimbus\s*eso)\b", "Nimbus SSO", clean_query, flags=re.IGNORECASE)
                 # Repair Marathi & Hindi STT Devanagari phonetic mishearings for Nimbus products & policies
+                clean_query = re.sub(r"सी\s*आर\s*ए\s*(?:में|म)", "सीआरएम", clean_query)
                 clean_query = re.sub(
-                    r"(?:निंबर्स|निम्बर्स|निम्बल|निंबल|निम्ब|निंब|लिंब|ॲनिबल|हे\s+बस)\s+(सीआरएम|सीआरएफ|डॉक्स|डॉग्स|डॉग्ज|स्टॉक्स|वॉल्ट|व्हॉल्ट|बोल्ट|वोल्ट|एसएसओ|बुक्स|बॉक्स|पीपल|प्रोजेक्ट्स|इनव्हॉइस|इनवॉइस|कोट|सोशल|साइट्स|डेस्क|डिस्क|रिक्रूट|पेरोल|अनालिटिक्स|एनालिटिक्स)",
+                    r"(?:निंबर्स|निम्बर्स|निंबर|निम्बल|निंबल|निम्ब|निंब|निंबा|लिंबर्स|लिंब|ॲनिबल|हे\s+बस|बस|बंस|मेंबर|सिंबल|हिम्मस|इम्बर्स)[।\.\s]+(CRM|सीआरएम|सीआरएफ|टीआरएम|चेयरेन|चेयरमैन|डॉक्स|डॉग्स|डॉग्ज|डॉग|स्टॉक्स|स्टॉक|वॉल्ट|व्हॉल्ट|बोल्ट|वोल्ट|एसएसओ|बुक्स|बॉक्स|पीपल|प्रोजेक्ट्स|इनव्हॉइस|इनवॉइस|कोट|सोशल|साइट्स|डेस्क|डिस्क|रिक्रूट|पेरोल|अनालिटिक्स|एनालिटिक्स)",
                     r"निंबस \1",
                     clean_query,
                 )
-                clean_query = re.sub(r"निंबस\s+(?:डॉग्स|डॉग्ज|स्टॉक्स)", "निंबस डॉक्स", clean_query)
+                clean_query = re.sub(r"निंबस[।\.\s]+(?:चेयरेन|चेयरमैन|सीआरएफ|टीआरएम)", "निंबस सीआरएम", clean_query)
+                clean_query = re.sub(r"(?<![\w\u0900-\u0963\u0966-\u097F])के\s+आगे(?![\w\u0900-\u0963\u0966-\u097F])", "क्या है", clean_query)
+                clean_query = re.sub(r"(?<![\w\u0900-\u0963\u0966-\u097F])का\s+है(?![\w\u0900-\u0963\u0966-\u097F])", "काय आहे", clean_query)
+                clean_query = re.sub(r"(?:रिसेंट\s*लेबल|रिसेंट|रिसेल)\s*(?:पॉलिसी|policy)", "रिफंड पॉलिसी", clean_query, flags=re.IGNORECASE)
+                clean_query = re.sub(r"निंबस[।\.\s]+(?:डॉक्स|डॉग्स|डॉग्ज|डॉग|स्टॉक्स|स्टॉक)", "निंबस डॉक्स", clean_query)
                 clean_query = re.sub(r"निंबस\s+(?:बोल्ट|वोल्ट)", "निंबस वॉल्ट", clean_query)
                 clean_query = re.sub(r"निंबस\s+बॉक्स", "निंबस बुक्स", clean_query)
                 clean_query = re.sub(r"निंबस\s+डिस्क", "निंबस डेस्क", clean_query)
-                clean_query = re.sub(r"निंबस\s+सीआरएफ", "निंबस सीआरएम", clean_query)
-                clean_query = re.sub(r"एस\s*एस\s*पॉलिसी", "एसएलए पॉलिसी", clean_query)
+                clean_query = re.sub(r"(?:एस\s*एस|एस\s*एल\s*ई)\s*पॉलिसी", "एसएलए पॉलिसी", clean_query)
                 clean_query = re.sub(r"कॅन्सलेशन\s*क्वालिटी", "कॅन्सलेशन पॉलिसी", clean_query)
                 # Repair STT telephony phonetic slips for policies (EN/HI/MR)
                 clean_query = re.sub(
@@ -460,19 +507,27 @@ class SemanticRAGProcessor(FrameProcessor):
                         flags=re.IGNORECASE,
                     )
 
-                # Dynamic mid-call language switching (Devanagari + Romanized markers)
-                is_mr = bool(
-                    re.search(
-                        r"\b(आहे|आहेत|नाही|नाहीत|काय|कसे|कसं|कशी|सांगा|सांगू|सांग|शकता|शकतो|शकते|शख्सा|बद्दल|बदल|किंवा|आम्ही|आमच्या|मला|तुम्ही|तुम्हाला|आपण|पाहिजे|माहिती|द्या|करा|कराल|होईल|मिळेल|का|aahe|ahe|ahet|nahi|nahit|kay|kase|kasa|kashi|sanga|sangu|tumchi|tumche|tumcha|aamchi|aamche|mala|tumhala|pahije|mahiti)\b|का\?|ळ",
-                        clean_query.lower(),
+                # Pre-check Turn-1 Sarvam (HI_IN) Devanagari-transliterated English phrases before is_hi/is_mr
+                # (e.g. "What is Nimbus CRM?" -> "फोर्टी मेंबर्स ही आ रहा है।" which falsely contains "है")
+                if not self._language_locked and self._language == "en" and re.search(r"[\u0900-\u097F]", clean_query):
+                    _pre_en = re.sub(
+                        r"(?<![\w\u0900-\u0963\u0966-\u097F])फोर्टी\s+मेंबर(?:स|्स)?\s*(?:ही|सी)?\s*(?:आ\s*रहा\s*है|आर\s*(?:एम|एन))?(?![\w\u0900-\u0963\u0966-\u097F])",
+                        "what is Nimbus CRM",
+                        clean_query,
                     )
-                )
-                is_hi = bool(
-                    re.search(
-                        r"\b(है|हैं|नहीं|क्या|कैसे|कैसा|कैसी|बताएं|बताओ|बताइए|बोलिए|सकते|सकता|सकती|बारे|या|हम|हमें|मुझे|आप|आपको|चाहिए|होगा|जानकारी|hai|hain|kya|kaise|kaisa|kaisi|batao|bataiye|bataen|aapki|aapka|aapke|hamara|hamari|mujhe|chahiye|jankari)\b",
-                        clean_query.lower(),
-                    )
-                )
+                    if _pre_en != clean_query:
+                        clean_query = _pre_en
+                        if user_msg:
+                            user_msg["content"] = clean_query
+
+                # Dynamic mid-call language switching using common question words (MR/HI in Devanagari, EN in Roman)
+                _MR_Q_PAT = r"(?<![\w\u0900-\u0963\u0966-\u097F])(आहे|आहेत|नाही|नाहीत|काय|कसे|कसं|कशी|सांगा|सांगू|सांग|शकता|शकतो|शकते|शख्सा|बद्दल|बदल|किंवा|आम्ही|आमच्या|मला|तुम्ही|तुम्हाला|तुमची|तुमचे|तुमचा|आपण|पाहिजे|माहिती|द्या|करा|कराल|होईल|मिळेल|का|कोणते|कोणता|कोणती|स्वस्त|किंमत)(?![\w\u0900-\u0963\u0966-\u097F])|का\?|ळ"
+                _HI_Q_PAT = r"(?<![\w\u0900-\u0963\u0966-\u097F])(है|हैं|नहीं|क्या|कैसे|कैसा|कैसी|बताएं|बताओ|बताइए|बोलिए|सकते|सकता|सकती|बारे|के|या|हम|हमें|मुझे|आप|आपको|आपका|आपकी|आपके|चाहिए|होगा|होगी|जानकारी|कौन|सस्ते|कीमत|कब|कहाँ)(?![\w\u0900-\u0963\u0966-\u097F])"
+                _EN_Q_PAT = r"\b(what|is|are|how|much|does|do|can|could|tell|explain|your|which|where|when|who|why|cheapest|price|cost|thank|thanks)\b|(?<![\w\u0900-\u0963\u0966-\u097F])(व्हाट|इज|आर|हाऊ|मच|डज|डू|कैन|कुड|टेल|योर|व्हिच|व्हेअर|व्हाय|कॉस्ट|प्राइस|चीपेस्ट|थ्री|बाय|थँक्यू|थैंक\s*यू|थैंक्स)(?![\w\u0900-\u0963\u0966-\u097F])"
+
+                is_mr = bool(re.search(_MR_Q_PAT, clean_query.lower()))
+                is_hi = bool(re.search(_HI_Q_PAT, clean_query.lower()))
+                is_en = bool(re.search(_EN_Q_PAT, clean_query.lower())) and not is_mr and not is_hi
 
                 if self._language_locked and self._language in ("mr", "hi"):
                     # Caller explicitly selected Marathi or Hindi via IVR.
@@ -488,8 +543,63 @@ class SemanticRAGProcessor(FrameProcessor):
                     elif is_hi and not is_mr and self._language != "hi" and self._language != "mr":
                         logger.info("🌐 [SemanticRAGProcessor] Caller spoke Hindi! Dynamically switching language to Hindi (hi).")
                         self.set_language("hi")
+                        self._language_locked = True
                         if self._lang_selector:
                             self._lang_selector.switch_language_prompt("hi")
+                    elif (is_en or (not is_mr and not is_hi)) and self._language == "en":
+                        # If Turn-1 Sarvam (HI_IN) transliterated an English query into Devanagari, convert to Roman English
+                        if re.search(r"[\u0900-\u097F]", clean_query):
+                            _dev_en_map = [
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])व्हाट(?![\w\u0900-\u0963\u0966-\u097F])", "what"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])इज(?![\w\u0900-\u0963\u0966-\u097F])", "is"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])आर(?![\w\u0900-\u0963\u0966-\u097F])", "are"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])योर(?![\w\u0900-\u0963\u0966-\u097F])", "your"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])द(?![\w\u0900-\u0963\u0966-\u097F])", "the"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])हाऊ(?![\w\u0900-\u0963\u0966-\u097F])", "how"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])मच(?![\w\u0900-\u0963\u0966-\u097F])", "much"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])डज(?![\w\u0900-\u0963\u0966-\u097F])", "does"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])डू(?![\w\u0900-\u0963\u0966-\u097F])", "do"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])कैन(?![\w\u0900-\u0963\u0966-\u097F])", "can"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])कुड(?![\w\u0900-\u0963\u0966-\u097F])", "could"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])टेल(?![\w\u0900-\u0963\u0966-\u097F])", "tell"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])मी(?![\w\u0900-\u0963\u0966-\u097F])", "me"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])अबाउट(?![\w\u0900-\u0963\u0966-\u097F])", "about"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])व्हिच(?![\w\u0900-\u0963\u0966-\u097F])", "which"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])कॉस्ट(?![\w\u0900-\u0963\u0966-\u097F])", "cost"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])प्राइस(?![\w\u0900-\u0963\u0966-\u097F])", "price"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])चीपेस्ट(?![\w\u0900-\u0963\u0966-\u097F])", "cheapest"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])थ्री(?![\w\u0900-\u0963\u0966-\u097F])", "three"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])प्रॉडक्ट्स(?![\w\u0900-\u0963\u0966-\u097F])", "products"),
+                                (r"(?<![\w\u0900-\u0963\u0966-\u097F])प्रॉडक्ट(?![\w\u0900-\u0963\u0966-\u097F])", "product"),
+                                (r"(?<![\w\u0900-\u097F])फोर्टी\s+मेंबर(?:स|्स)?(?![\w\u0900-\u097F])", "what is Nimbus"),
+                                (r"(?<![\w\u0900-\u097F])(?:निंबस|निम्बस|नीबस|निंबर्स|निम्बल|नंबर|मेंबर)(?![\w\u0900-\u097F])", "Nimbus"),
+                                (r"(?<![\w\u0900-\u097F])सी\s*आर\s*(?:एम|एन)(?![\w\u0900-\u097F])", "CRM"),
+                                (r"(?<![\w\u0900-\u097F])(?:डॉक्स|डॉग्स|डॉग्ज)(?![\w\u0900-\u097F])", "Docs"),
+                                (r"(?<![\w\u0900-\u097F])कोट(?![\w\u0900-\u097F])", "Quote"),
+                                (r"(?<![\w\u0900-\u097F])पीपल(?![\w\u0900-\u097F])", "People"),
+                                (r"(?<![\w\u0900-\u097F])(?:इन्व्हॉइस|इनवॉइस)(?![\w\u0900-\u097F])", "Invoice"),
+                                (r"(?<![\w\u0900-\u097F])(?:वॉल्ट|व्हॉल्ट)(?![\w\u0900-\u097F])", "Vault"),
+                                (r"(?<![\w\u0900-\u097F])एस\s*एस\s*ओ(?![\w\u0900-\u097F])", "SSO"),
+                                (r"(?<![\w\u0900-\u097F])पॉलिसी(?![\w\u0900-\u097F])", "policy"),
+                                (r"(?<![\w\u0900-\u097F])रिफंड(?![\w\u0900-\u097F])", "refund"),
+                                (r"(?<![\w\u0900-\u097F])(?:कॅन्सलेशन|कैंसलेशन)(?![\w\u0900-\u097F])", "cancellation"),
+                                (r"(?<![\w\u0900-\u097F])डेटा(?![\w\u0900-\u097F])", "data"),
+                                (r"(?<![\w\u0900-\u097F])(?:रेझिडेंसी|रेज़िडेंसी)(?![\w\u0900-\u097F])", "residency"),
+                                (r"(?<![\w\u0900-\u097F])फ्री(?![\w\u0900-\u097F])", "free"),
+                                (r"(?<![\w\u0900-\u097F])ट्रायल(?![\w\u0900-\u097F])", "trial"),
+                                (r"(?<![\w\u0900-\u097F])सपोर्ट(?![\w\u0900-\u097F])", "support"),
+                                (r"(?<![\w\u0900-\u097F])बिलिंग(?![\w\u0900-\u097F])", "billing"),
+                                (r"(?<![\w\u0900-\u097F])(?:थँक्यू|थैंक\s*यू|थैंक्स)(?![\w\u0900-\u097F])", "thank you"),
+                            ]
+                            for _pat, _rep in _dev_en_map:
+                                clean_query = re.sub(_pat, _rep, clean_query)
+                            if user_msg:
+                                user_msg["content"] = clean_query
+                        # Caller spoke English on Turn 1: switch STT from Sarvam to Deepgram for Turn 2+
+                        if self._lang_selector and getattr(self._lang_selector, "_stt_router", None):
+                            stt_r = self._lang_selector._stt_router
+                            if getattr(stt_r, "_active_name", None) == "sarvam":
+                                asyncio.create_task(stt_r.switch_to("en"))
 
                 # ── 0. Check Pre-recorded Closing / Thank You Intent ──
                 if is_closing_intent(clean_query):
@@ -598,7 +708,7 @@ class SemanticRAGProcessor(FrameProcessor):
                         elif self._language == "mr":
                             lang_inst = "You MUST answer strictly in fluent, natural Marathi (मराठी). Do NOT respond in English even if the user query was transcribed in English."
                         else:
-                            lang_inst = "Answer the caller's question concisely in clear English."
+                            lang_inst = "You MUST answer strictly in clear, natural English. Do NOT respond in Hindi or Marathi even if the user query was transliterated into Devanagari."
 
                         user_msg["content"] = (
                             f"{clean_query}\n\n"
@@ -902,8 +1012,8 @@ class LanguageSelectionProcessor(FrameProcessor):
         self._rag_processor.set_language(lang)
         self._rag_processor.set_language_locked(lang in ("mr", "hi"))
 
-        # 1b. Switch STT engine (Deepgram for EN/HI, Sarvam for MR)
-        if self._stt_router:
+        # 1b. Switch STT engine only if language was explicitly forced (keep auto-detect Sarvam on Turn 1 otherwise)
+        if self._stt_router and (not play_welcome or lang != "en" or os.getenv("ENABLE_IVR_LANG_PROMPT", "false").lower() == "true"):
             await self._stt_router.switch_to(lang)
 
         # 2. Update TTS service default language
@@ -1344,8 +1454,8 @@ class SwitchableSTTProcessor(FrameProcessor):
         super().__init__()
         self._deepgram_stt = deepgram_stt
         self._sarvam_stt = sarvam_stt
-        self._active_stt = sarvam_stt if initial_lang == "mr" else deepgram_stt
-        self._active_name = "sarvam" if initial_lang == "mr" else "deepgram"
+        self._active_stt = sarvam_stt if initial_lang in (None, "mr", "hi") else deepgram_stt
+        self._active_name = "sarvam" if initial_lang in (None, "mr", "hi") else "deepgram"
         self._start_frame: Optional[StartFrame] = None
         self._started_stts: set = set()
         self._switch_lock = asyncio.Lock()
@@ -1373,8 +1483,20 @@ class SwitchableSTTProcessor(FrameProcessor):
         await super().cleanup()
 
     async def switch_to(self, lang: str):
-        target = "sarvam" if lang == "mr" else "deepgram"
+        target = "sarvam" if lang in ("mr", "hi") else "deepgram"
         async with self._switch_lock:
+            if target == "sarvam" and getattr(getattr(self._sarvam_stt, "_settings", None), "model", None) == "saaras:v3":
+                from pipecat.transcriptions.language import Language
+                target_sarvam_lang = Language.MR_IN if lang == "mr" else Language.HI_IN
+                if self._sarvam_stt._settings.language != target_sarvam_lang:
+                    if self._sarvam_stt in self._started_stts:
+                        await self._sarvam_stt._update_settings(
+                            self._sarvam_stt.Settings(language=target_sarvam_lang)
+                        )
+                    else:
+                        self._sarvam_stt._settings.language = target_sarvam_lang
+                    logger.info(f"🎙️ [STT Router] Pinned Sarvam saaras:v3 language to {target_sarvam_lang}")
+
             if target == self._active_name:
                 return
             new_stt = self._sarvam_stt if target == "sarvam" else self._deepgram_stt
@@ -1439,7 +1561,14 @@ def _normalize_marathi_phonetics(text: str) -> str:
     so Sarvam TTS produces native, crystal-clear Marathi pronunciation with zero stumbling.
     """
     replacements = [
-        # Loanword cleanup to pure Marathi
+        # Loanword & LLM slip cleanup to pure Marathi
+        (r"(?<![\w\u0900-\u0963\u0966-\u097F])(?:तिन्यां|तिन्या|तिन्ह्यां|तिन्ह्या)(?![\w\u0900-\u0963\u0966-\u097F])", "तीस"),
+        (r"(?<![\w\u0900-\u0963\u0966-\u097F])नीबस(?![\w\u0900-\u0963\u0966-\u097F])", "निंबस"),
+        (r"(?<![\w\u0900-\u0963\u0966-\u097F])वीस\s+पाच(?![\w\u0900-\u0963\u0966-\u097F])", "पंचवीस"),
+        (r"(?<![\w\u0900-\u0963\u0966-\u097F])तीस\s+पाच(?![\w\u0900-\u0963\u0966-\u097F])", "पस्तीस"),
+        (r"(?<![\w\u0900-\u0963\u0966-\u097F])चाळीस\s+पाच(?![\w\u0900-\u0963\u0966-\u097F])", "पंचेचाळीस"),
+        (r"(?<![\w\u0900-\u0963\u0966-\u097F])पन्नास\s+पाच(?![\w\u0900-\u0963\u0966-\u097F])", "पंचावन्न"),
+        (r"(?<![\w\u0900-\u0963\u0966-\u097F])साठ\s+पाच(?![\w\u0900-\u0963\u0966-\u097F])", "पासष्ट"),
         (r"(?<![\u0900-\u097F])(?:मंथली|मन्थली)(?![\u0900-\u097F])", "मासिक"),
         (r"(?<![\u0900-\u097F])(?:ॲन्युअल|अ‍ॅन्युअल|एनुअल|अनालुअल)(?![\u0900-\u097F])", "वार्षिक"),
         (r"(?<![\u0900-\u097F])(?:डिस्काउंट|डिसकाउंट)(?![\u0900-\u097F])", "सूट"),
@@ -1507,7 +1636,14 @@ def _normalize_hindi_phonetics(text: str) -> str:
     so Sarvam TTS produces native, crystal-clear Hindi pronunciation without awkward English bleeding.
     """
     replacements = [
-        # Loanword cleanup to pure Hindi
+        # Loanword & LLM slip cleanup to pure Hindi
+        (r"(?<![\w\u0900-\u0963\u0966-\u097F])नीबस(?![\w\u0900-\u0963\u0966-\u097F])", "निंबस"),
+        (r"(?<![\w\u0900-\u0963\u0966-\u097F])बीस\s+(?:पाँच|पांच)(?![\w\u0900-\u0963\u0966-\u097F])", "पच्चीस"),
+        (r"(?<![\w\u0900-\u0963\u0966-\u097F])तीस\s+(?:पाँच|पांच)(?![\w\u0900-\u0963\u0966-\u097F])", "पैंतीस"),
+        (r"(?<![\w\u0900-\u0963\u0966-\u097F])चालीस\s+(?:पाँच|पांच)(?![\w\u0900-\u0963\u0966-\u097F])", "पैंतालीस"),
+        (r"(?<![\w\u0900-\u0963\u0966-\u097F])पचास\s+(?:पाँच|पांच)(?![\w\u0900-\u0963\u0966-\u097F])", "पचपन"),
+        (r"(?<![\w\u0900-\u0963\u0966-\u097F])साठ\s+(?:पाँच|पांच)(?![\w\u0900-\u0963\u0966-\u097F])", "पैंसठ"),
+        (r"(?<![\w\u0900-\u0963\u0966-\u097F])अस्सी\s+(?:पाँच|पांच)(?![\w\u0900-\u0963\u0966-\u097F])", "पचासी"),
         (r"(?<![\u0900-\u097F])(?:मंथली|मन्थली)(?![\u0900-\u097F])", "मासिक"),
         (r"(?<![\u0900-\u097F])(?:अनालुअल|एनुअल|ऐनुअल|अ‍ॅन्युअल)(?![\u0900-\u097F])", "वार्षिक"),
         (r"(?<![\u0900-\u097F])(?:डिस्काउंट|डिसकाउंट)(?![\u0900-\u097F])", "छूट"),
@@ -1599,8 +1735,8 @@ class FixedSarvamHttpTTSService(SarvamHttpTTSService):
         )
         # Dynamically adapt Sarvam language and voice persona to match synthesized text
         if re.search(r"[\u0900-\u097F]", sanitized):
-            marathi_pattern = r"\b(आहे|आहेत|नाही|नाहीत|करा|करावे|बद्दल|तुम्ही|आपण|किंमत|मिळेल|होईल|काय|कसे|कसं|सांगा|धन्यवाद|आम्ही|आमच्या|आमच्याकडे|आणि|किंवा|मिळते|देतो|देते|पाहिजे|सर्व|सशुल्क|दिवस|दिवसांची|प्लॅन्सवर)\b|ळ"
-            hindi_pattern = r"\b(है|हैं|नहीं|करना|होगा|होगी|मिलेगा|मिलेगी|आप|कीमत|क्या|कैसे|बताएं|शुक्रिया|हम|हमारे|हमारी|हमें|और|या|सकते|सकती|चाहिए|रुपये|दिन|दिनों)\b"
+            marathi_pattern = r"(?<![\w\u0900-\u097F])(आहे|आहेत|नाही|नाहीत|करा|करावे|बद्दल|तुम्ही|आपण|किंमत|मिळेल|होईल|काय|कसे|कसं|सांगा|धन्यवाद|आम्ही|आमच्या|आमच्याकडे|आणि|किंवा|मिळते|देतो|देते|पाहिजे|सर्व|सशुल्क|दिवस|दिवसांची|प्लॅन्सवर)(?![\w\u0900-\u097F])|ळ"
+            hindi_pattern = r"(?<![\w\u0900-\u097F])(है|हैं|नहीं|करना|होगा|होगी|मिलेगा|मिलेगी|आप|कीमत|क्या|कैसे|बताएं|शुक्रिया|हम|हमारे|हमारी|हमें|और|या|सकते|सकती|चाहिए|रुपये|दिन|दिनों)(?![\w\u0900-\u097F])"
             is_mr = bool(re.search(marathi_pattern, sanitized))
             is_hi = bool(re.search(hindi_pattern, sanitized))
             if is_mr or getattr(self, "_active_lang", None) == "mr":
@@ -1684,9 +1820,11 @@ async def run_bot(
                 await super().push_frame(frame, direction)
 
         sarvam_settings_kwargs: Dict[str, Any] = {"model": sarvam_stt_model}
-        if sarvam_stt_model == "saaras:v3" and stt_provider in ("hybrid", "auto"):
+        if sarvam_stt_model == "saaras:v3":
             from pipecat.transcriptions.language import Language
-            sarvam_settings_kwargs["language"] = Language.MR_IN
+            sarvam_settings_kwargs["language"] = Language.MR_IN if initial_lang == "mr" else Language.HI_IN
+            sarvam_settings_kwargs["pre_speech_pad_frames"] = int(os.getenv("SARVAM_PRE_SPEECH_PAD_FRAMES", "6"))
+            sarvam_settings_kwargs["high_vad_sensitivity"] = True
 
         return LoggedSarvamSTTService(
             api_key=sarvam_key,
@@ -1900,7 +2038,7 @@ async def run_bot(
 
     # ── Pipeline ──
     near_mic_gate = NearMicNoiseGateProcessor(
-        rms_threshold=float(os.getenv("NEAR_MIC_RMS_THRESHOLD", "0.022")),
+        rms_threshold=float(os.getenv("NEAR_MIC_RMS_THRESHOLD", "0.014")),
         hangover_secs=float(os.getenv("NEAR_MIC_HANGOVER_SECS", "0.35")),
     )
     pipeline = Pipeline(

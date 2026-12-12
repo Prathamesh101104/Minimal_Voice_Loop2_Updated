@@ -128,7 +128,7 @@ class CallTelemetryCollector(FrameProcessor):
             turn["cache_hit"] = True
             turn["cache_similarity"] = getattr(frame, "similarity", 1.0)
             turn["llm_ttft_ms"] = 0.0
-            if getattr(frame, "query", None) and not turn["user_query"]:
+            if getattr(frame, "query", None):
                 turn["user_query"] = frame.query
             if getattr(frame, "response", None) and not turn["agent_text"]:
                 turn["agent_text"] = frame.response
